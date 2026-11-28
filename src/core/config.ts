@@ -1,0 +1,59 @@
+/**
+ * ゲームの数値設定。すべて仮置き（バランス調整前）。
+ * 数値はここに集約し、コード中に直接書かないこと。
+ */
+
+/** 攻撃する側が、接敵中の敵へどうダメージを配るか（未決の検証項目） */
+export type DamageMode = 'all' | 'single';
+
+export interface GameConfig {
+  /** 戦場の一辺（旧マス = 1） */
+  fieldSize: number;
+  /** 部隊の初期兵数 */
+  unitStrength: number;
+  /** 片側の部隊数 */
+  unitsPerSide: number;
+  /** 移動速度（毎秒） */
+  speed: number;
+  /** 索敵半径（中心間距離） */
+  sightRadius: number;
+  /** 部隊の体の直径 */
+  unitDiameter: number;
+  /** 戦闘の基本の減り（接敵相手 1 部隊につき毎秒） */
+  baseDamagePerSec: number;
+  /** 三すくみ倍率（有利側 ×m、不利側 ×1/m） */
+  advantageMultiplier: number;
+  /** 制限時間（秒） */
+  timeLimit: number;
+  /** 本陣ゴールの半径 */
+  goalRadius: number;
+  /** 配置可能範囲の深さ（自陣の端から） */
+  deployDepth: number;
+  /** シミュレーションの固定タイムステップ（秒） */
+  dt: number;
+  /** ダメージ方式：'all' = 接敵中の全員へ、'single' = 1 部隊だけへ */
+  damageMode: DamageMode;
+}
+
+export const DEFAULT_CONFIG: Readonly<GameConfig> = Object.freeze({
+  fieldSize: 10,
+  unitStrength: 1000,
+  unitsPerSide: 10,
+  speed: 1,
+  sightRadius: 3,
+  unitDiameter: 1,
+  baseDamagePerSec: 100,
+  advantageMultiplier: 1.5,
+  timeLimit: 120,
+  goalRadius: 1,
+  deployDepth: 3,
+  dt: 0.05,
+  damageMode: 'all',
+});
+
+export function makeConfig(overrides: Partial<GameConfig> = {}): GameConfig {
+  return { ...DEFAULT_CONFIG, ...overrides };
+}
+
+/** 浮動小数の比較用の許容誤差（ゲームルールの数値ではない） */
+export const EPS = 1e-6;

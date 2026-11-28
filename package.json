@@ -1,0 +1,30 @@
+{
+  "name": "battle-formation",
+  "version": "1.0.0",
+  "description": "自動配置戦略ゲーム（試作）",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc",
+    "dev": "vite",
+    "build": "vite build",
+    "stage1": "tsx scripts/stage1.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ot-nemoto/battle-formation.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/ot-nemoto/battle-formation/issues"
+  },
+  "homepage": "https://github.com/ot-nemoto/battle-formation#readme",
+  "devDependencies": {
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "type": "module"
+}

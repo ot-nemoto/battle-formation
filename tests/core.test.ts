@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import { makeConfig, runBattle, Simulation, type BattleSetup, type UnitType } from '../src/core';
+import { soloArmy } from './helpers';
+
+/** 中央で正面からぶつかる 1 対 1 */
+function duel(p: UnitType, e: UnitType): BattleSetup {
+  return {
+    player: soloArmy([{ id: 'a', type: p, pos: { x: 5, y: 3 }, path: [{ x: 5, y: 10 }] }]),
+    enemy: soloArmy([{ id: 'b', type: e, pos: { x: 5, y: 7 }, path: [{ x: 5, y: 0 }] }]),
+  };
+}
+
+function combatDuration(r: ReturnType<typeof runBattle>): number {
+  const contact = r.events.find((ev) => ev.kind === 'contact')!;
+  const last = r.events.filter((ev) => ev.kind === 'destroyed').at(-1)!;
+  return last.time - contact.time;
+}
+
+describe('段階1：戦闘コア', () => {
+  it('同兵種 1 対 1：約 10 秒で両方とも消滅する', () => {
+    for (const mode of ['all', 'single'] as const) {
+      const r = runBattle(duel('spear', 'spear'), makeConfig({ damageMode: mode }));
+      expect(r.reason).toBe('annihilation');
+      expect(r.winner).toBe('draw');
+      expect(r.survivors).toEqual({ player: 0, enemy: 0 });
+      expect(combatDuration(r)).toBeCloseTo(10, 1);
+    }
+  });
+
+  it('有利な相性 1 対 1：約 6.7 秒で決着し、勝者は約 550 人残る', () => {
+    const cases: [UnitType, UnitType][] = [
+      ['spear', 'cavalry'],
+      ['cavalry', 'archer'],
+      ['archer', 'spear'],
+    ];
+    for (const [win, lose] of cases) {
+      const r = runBattle(duel(win, lose));
+      expect(r.winner).toBe('player');
+      expect(r.reason).toBe('annihilation');
+      expect(combatDuration(r)).toBeCloseTo(1000 / 150, 1);
+      expect(r.remaining.player).toBeGreaterThan(540);
+      expect(r.remaining.player).toBeLessThan(560);
+      // 逆の立場（敵側が有利）でも同じ
+      const r2 = runBattle(duel(lose, win));
+      expect(r2.winner).toBe('enemy');
+      expect(r2.remaining.enemy).toBeCloseTo(r.remaining.player, 6);
+    }
+  });
+
+  it('守りのいない本陣へ直進する部隊が、距離÷速度の時間で到達して勝利する', () => {
+    const cfg = makeConfig();
+    const setup: BattleSetup = {
+      player: soloArmy([{ id: 'a', type: 'cavalry', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 10 }] }]),
+      // 索敵範囲に入らない隅で待機する敵
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+    };
+    const r = runBattle(setup, cfg);
+    expect(r.winner).toBe('player');
+    expect(r.reason).toBe('goal');
+    // 中心 (5,10)・半径 1 のゴール円の縁 y=9 まで距離 6
+    const expected = (10 - cfg.goalRadius - 3) / cfg.speed;
+    expect(r.time).toBeCloseTo(expected, 6);
+    expect(r.remaining.player).toBe(1000);
+  });
+
+  it('決定性：同じ入力で 2 回実行すると完全一致する', () => {
+    const setup = tenVsTen();
+    for (const mode of ['all', 'single'] as const) {
+      const a = runBattle(setup, makeConfig({ damageMode: mode }));
+      const b = runBattle(structuredClone(setup), makeConfig({ damageMode: mode }));
+      expect(JSON.stringify(a)).toBe(JSON.stringify(b));
+    }
+  });
+});
+
+describe('補助的な確認', () => {
+  it('包囲：1 部隊が 2 部隊と接敵すると 2 倍の速さで減る', () => {
+    // 接触した状態から開始できるよう配置範囲の深さを広げた設定で確認
+    const cfg = makeConfig({ deployDepth: 5 });
+    const setup: BattleSetup = {
+      player: soloArmy([{ id: 'a', type: 'spear', pos: { x: 5, y: 5 } }]),
+      enemy: soloArmy([
+        { id: 'b', type: 'spear', pos: { x: 4.5, y: 5 + Math.sqrt(3) / 2 } },
+        { id: 'c', type: 'spear', pos: { x: 5.5, y: 5 + Math.sqrt(3) / 2 } },
+      ]),
+    };
+    const all = runBattle(setup, cfg);
+    expect(all.winner).toBe('enemy');
+    expect(all.time).toBeCloseTo(5, 1);
+    // 全員へ方式：a は b, c それぞれに 100/秒 → 5 秒で 500 ずつ
+    expect(all.remaining.enemy).toBeCloseTo(1000, 0);
+
+    const single = runBattle(setup, makeConfig({ deployDepth: 5, damageMode: 'single' }));
+    expect(single.time).toBeCloseTo(5, 1);
+    // 1 部隊だけ方式：a は先に処理される b だけを攻撃 → b が 500、c が 1000
+    expect(single.remaining.enemy).toBeCloseTo(1500, 0);
+  });
+
+  it('部隊同士は重ならない', () => {
+    const sim = new Simulation(tenVsTen());
+    while (!sim.finished) {
+      sim.step();
+      const us = sim.frames.at(-1)!.units;
+      for (let i = 0; i < us.length; i++)
+        for (let j = i + 1; j < us.length; j++) {
+          const d = Math.hypot(us[i].x - us[j].x, us[i].y - us[j].y);
+          expect(d).toBeGreaterThan(1 - 1e-6);
+        }
+    }
+  });
+
+  it('グループは形を保ったまま平行移動する', () => {
+    const setup: BattleSetup = {
+      player: {
+        units: [
+          { id: 'a', type: 'spear', pos: { x: 3, y: 1 } },
+          { id: 'b', type: 'spear', pos: { x: 5, y: 2 } },
+          { id: 'c', type: 'spear', pos: { x: 7, y: 1 } },
+        ],
+        groups: [{ id: 'g', unitIds: ['a', 'b', 'c'], path: [{ x: 5, y: 3 }, { x: 8, y: 3 }], reaction: 'advance' }],
+      },
+      enemy: soloArmy([{ id: 'z', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+    };
+    const sim = new Simulation(setup, makeConfig({ timeLimit: 10 }));
+    const r = sim.run();
+    expect(r.reason).toBe('timeout');
+    const last = r.frames.at(-1)!.units.filter((u) => u.side === 'player');
+    // 基準点（重心 (5, 4/3)）が (8,3) に着いたので、全体が (+3, +5/3) 平行移動している
+    const pos = Object.fromEntries(last.map((u) => [u.id, [u.x, u.y]]));
+    expect(pos['P:a'][0]).toBeCloseTo(6, 6);
+    expect(pos['P:a'][1]).toBeCloseTo(1 + 5 / 3, 6);
+    expect(pos['P:b'][0]).toBeCloseTo(8, 6);
+    expect(pos['P:c'][0]).toBeCloseTo(10, 6);
+  });
+});
+
+function tenVsTen(): BattleSetup {
+  const types: UnitType[] = ['spear', 'spear', 'spear', 'spear', 'cavalry', 'cavalry', 'cavalry', 'archer', 'archer', 'archer'];
+  const mk = (side: 'p' | 'e') => {
+    const y0 = side === 'p' ? 1 : 9;
+    const y1 = side === 'p' ? 2.5 : 7.5;
+    const goalY = side === 'p' ? 10 : 0;
+    const units = types.map((type, i) => ({
+      id: `${side}${i}`,
+      type,
+      pos: { x: 1 + (i % 5) * 2, y: i < 5 ? y1 : y0 },
+    }));
+    return {
+      units,
+      groups: [
+        { id: 'left', unitIds: units.filter((_, i) => i % 5 < 2).map((u) => u.id), path: [{ x: 2, y: goalY }], reaction: 'advance' as const },
+        { id: 'mid', unitIds: units.filter((_, i) => i % 5 === 2).map((u) => u.id), path: [{ x: 5, y: goalY }], reaction: 'hold' as const },
+        { id: 'right', unitIds: units.filter((_, i) => i % 5 > 2).map((u) => u.id), path: [{ x: 8, y: goalY }], reaction: 'retreat' as const },
+      ],
+    };
+  };
+  return { player: mk('p'), enemy: mk('e') };
+}
