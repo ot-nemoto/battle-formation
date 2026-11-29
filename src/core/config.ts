@@ -17,8 +17,10 @@ export interface GameConfig {
   speed: number;
   /** 索敵半径（中心間距離） */
   sightRadius: number;
-  /** 部隊の体の直径 */
+  /** 接敵する中心間距離（戦闘範囲の円の直径） */
   unitDiameter: number;
+  /** 味方同士の戦闘中の移動を制限する中心間距離 */
+  allyCollisionDistance: number;
   /** 戦闘の基本の減り（接敵相手 1 部隊につき毎秒） */
   baseDamagePerSec: number;
   /** 三すくみ倍率（有利側 ×m、不利側 ×1/m） */
@@ -42,6 +44,7 @@ export const DEFAULT_CONFIG: Readonly<GameConfig> = Object.freeze({
   speed: 1,
   sightRadius: 1,
   unitDiameter: 1,
+  allyCollisionDistance: 0.6,
   baseDamagePerSec: 100,
   advantageMultiplier: 1.5,
   timeLimit: 120,

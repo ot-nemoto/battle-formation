@@ -38,6 +38,8 @@ export interface UnitSnapshot {
   type: UnitType;
   x: number;
   y: number;
+  /** 戦場座標での向き（ラジアン） */
+  heading: number;
   strength: number;
   engaged: boolean;
 }

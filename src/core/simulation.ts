@@ -1,5 +1,5 @@
 import { EPS, makeConfig, type GameConfig } from './config';
-import { add, dist, len, maxFractionOutsideCircle, scale, stepToward, sub } from './geometry';
+import { add, dist, initialHeading, len, maxFractionOutsideCircle, scale, stepToward, sub } from './geometry';
 import type {
   ArmySetup,
   BattleResult,
@@ -40,6 +40,7 @@ interface UnitState {
   side: Side;
   type: UnitType;
   pos: Vec;
+  heading: number;
   strength: number;
   alive: boolean;
   path: Vec[];
@@ -101,6 +102,7 @@ export class Simulation {
         side,
         type: unit.type,
         pos: { ...unit.pos },
+        heading: initialHeading(unit.pos, unit.path, side),
         strength: this.cfg.unitStrength,
         alive: true,
         path: unit.path.map((point) => ({ ...point })),
@@ -343,7 +345,7 @@ export class Simulation {
       for (const move of pending) {
         const { unit, delta } = move;
         if (this.allowedFraction(unit, delta) >= 1 - EPS) {
-          unit.pos = add(unit.pos, delta);
+          this.moveUnit(unit, delta);
           unit.detour = null;
           move.remaining -= len(delta);
           progress = true;
@@ -358,7 +360,7 @@ export class Simulation {
       const fraction = this.allowedFraction(unit, delta);
       if (fraction <= EPS) continue;
       const traveled = scale(delta, fraction);
-      unit.pos = add(unit.pos, traveled);
+      this.moveUnit(unit, traveled);
       move.remaining -= len(traveled);
     }
     for (const move of pending) this.detourAroundAlly(move);
@@ -370,14 +372,15 @@ export class Simulation {
         this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
 
     const towardTarget = sub(unit.target.pos, unit.pos);
+    const clearance = this.cfg.allyCollisionDistance;
     const blocker = this.units.find((ally) =>
-      ally !== unit && ally.alive && ally.side === unit.side && this.inContact(unit, ally) &&
-      maxFractionOutsideCircle(unit.pos, towardTarget, ally.pos, this.cfg.unitDiameter, EPS) === 0);
+      ally !== unit && ally.alive && ally.side === unit.side && dist(unit.pos, ally.pos) <= clearance + EPS &&
+      maxFractionOutsideCircle(unit.pos, towardTarget, ally.pos, clearance, EPS) === 0);
     if (!blocker) return;
 
     const radial = sub(unit.pos, blocker.pos);
     const radius = len(radial);
-    if (radius < this.cfg.unitDiameter - EPS) return;
+    if (radius <= EPS || radius < clearance - EPS) return;
     const cross = radial.x * towardTarget.y - radial.y * towardTarget.x;
     // いったん選んだ側を覚え、壁際などで次のステップに逆戻りしないようにする。
     const preferred = unit.detour?.blocker === blocker ? unit.detour.direction : cross < 0 ? -1 : 1;
@@ -391,7 +394,7 @@ export class Simulation {
       const firstFraction = this.allowedFraction(unit, tangent, blocker);
       if (firstFraction * halfStep <= EPS) continue;
       unit.detour = { blocker, direction };
-      unit.pos = add(unit.pos, scale(tangent, firstFraction));
+      this.moveUnit(unit, scale(tangent, firstFraction));
       move.remaining = 0;
       if (firstFraction < 1 || this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
       const sin = direction * Math.sin(angle);
@@ -402,7 +405,7 @@ export class Simulation {
       });
       const last = sub(end, unit.pos);
       const lastFraction = this.allowedFraction(unit, last, blocker);
-      unit.pos = add(unit.pos, scale(last, lastFraction));
+      this.moveUnit(unit, scale(last, lastFraction));
       return;
     }
   }
@@ -413,7 +416,8 @@ export class Simulation {
     let f = 1;
     for (const o of this.units) {
       if (o === u || o === around || !o.alive) continue;
-      f = Math.min(f, maxFractionOutsideCircle(u.pos, d, o.pos, cfg.unitDiameter, EPS));
+      const clearance = u.side === o.side ? cfg.allyCollisionDistance : cfg.unitDiameter;
+      f = Math.min(f, maxFractionOutsideCircle(u.pos, d, o.pos, clearance, EPS));
       if (f <= 0) return 0;
     }
     // 戦場の外（中心が 0〜fieldSize の外）には出ない
@@ -424,6 +428,11 @@ export class Simulation {
     };
     f = Math.min(f, axis(u.pos.x, d.x), axis(u.pos.y, d.y));
     return Math.max(0, f);
+  }
+
+  private moveUnit(unit: UnitState, delta: Vec): void {
+    unit.pos = add(unit.pos, delta);
+    if (len(delta) > EPS) unit.heading = Math.atan2(delta.y, delta.x);
   }
 
   private remaining(): Record<Side, number> {
@@ -443,6 +452,7 @@ export class Simulation {
           type: u.type,
           x: u.pos.x,
           y: u.pos.y,
+          heading: u.heading,
           strength: u.strength,
           engaged: this.engagedEnemies(u).length > 0,
         })),

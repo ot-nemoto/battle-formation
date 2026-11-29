@@ -98,16 +98,16 @@ export function drawField(ctx: CanvasRenderingContext2D, view: View, showDeploy:
 
 export interface UnitDrawOpts {
   selected?: boolean;
-  engaged?: boolean;
   invalid?: boolean;
   orderColor?: string;
 }
 
-/** 部隊：兵種が分かる円＋残り兵数 */
+/** 部隊の向き、兵種、残り兵数と戦闘範囲 */
 export function drawUnit(
   ctx: CanvasRenderingContext2D,
   view: View,
   pos: Vec,
+  heading: number,
   side: Side,
   type: UnitType,
   strength: number,
@@ -115,18 +115,26 @@ export function drawUnit(
 ): void {
   const c = view.toScreen(pos);
   const r = (view.cfg.unitDiameter / 2) * VIEW.scale;
-  const frac = Math.max(0, Math.min(1, strength / view.cfg.unitStrength));
+  const body = (view.cfg.allyCollisionDistance / 2) * VIEW.scale;
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate(Math.PI / 2 - heading);
   ctx.beginPath();
-  ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+  ctx.moveTo(-body * 0.78, body * 0.6);
+  ctx.lineTo(-body * 0.78, -body * 0.42);
+  ctx.lineTo(-body * 0.35, -body * 0.42);
+  ctx.lineTo(-body * 0.35, -body * 0.94);
+  ctx.lineTo(body * 0.35, -body * 0.94);
+  ctx.lineTo(body * 0.35, -body * 0.42);
+  ctx.lineTo(body * 0.78, -body * 0.42);
+  ctx.lineTo(body * 0.78, body * 0.6);
+  ctx.closePath();
   ctx.fillStyle = SIDE_COLOR[side];
   ctx.fill();
-  // 残り兵数の割合を内側のリングで示す
-  ctx.beginPath();
-  ctx.arc(c.x, c.y, r - 3, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
   ctx.strokeStyle = TYPE_COLOR[type];
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 2;
   ctx.stroke();
-  ctx.lineWidth = 1;
+  ctx.restore();
   if (opts.orderColor) {
     // ルートの色：右上の小さな丸
     ctx.beginPath();
@@ -138,16 +146,6 @@ export function drawUnit(
     ctx.stroke();
     ctx.lineWidth = 1;
   }
-  if (opts.engaged) {
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, r + 3, 0, Math.PI * 2);
-    ctx.strokeStyle = '#111';
-    ctx.setLineDash([3, 3]);
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.lineWidth = 1;
-  }
   if (opts.selected || opts.invalid) {
     ctx.beginPath();
     ctx.arc(c.x, c.y, r + 5, 0, Math.PI * 2);
@@ -156,12 +154,34 @@ export function drawUnit(
     ctx.stroke();
     ctx.lineWidth = 1;
   }
+  ctx.save();
   ctx.fillStyle = '#fff';
+  ctx.strokeStyle = SIDE_COLOR[side];
+  ctx.lineWidth = 2;
+  ctx.lineJoin = 'round';
   ctx.textAlign = 'center';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText(TYPE_LABEL[type], c.x, c.y - 1);
-  ctx.font = '11px sans-serif';
-  ctx.fillText(String(Math.ceil(strength)), c.x, c.y + 12);
+  ctx.font = 'bold 10px sans-serif';
+  ctx.strokeText(TYPE_LABEL[type], c.x, c.y);
+  ctx.fillText(TYPE_LABEL[type], c.x, c.y);
+  ctx.font = '9px sans-serif';
+  const count = String(Math.ceil(strength));
+  ctx.strokeText(count, c.x, c.y + 9);
+  ctx.fillText(count, c.x, c.y + 9);
+  ctx.restore();
+}
+
+/** 凸形と重ならないよう、戦闘範囲を先に描く。 */
+export function drawCombatRange(ctx: CanvasRenderingContext2D, view: View, pos: Vec, engaged = false): void {
+  const c = view.toScreen(pos);
+  const radius = (view.cfg.unitDiameter / 2) * VIEW.scale;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = engaged ? '#333' : 'rgba(40, 50, 64, 0.26)';
+  ctx.lineWidth = engaged ? 2 : 1;
+  if (engaged) ctx.setLineDash([3, 3]);
+  ctx.stroke();
+  ctx.restore();
 }
 
 /** 矢印（部隊の配置位置 → 点列）。基準点から最初の点までは点線 */
@@ -197,5 +217,5 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
 
 export const LEGEND_HTML =
   '<span style="color:#2f6fd6">●</span>プレイヤー　<span style="color:#d0413b">●</span>敵　' +
-  '内側のリング＝残り兵数（<span style="color:#c9a000">槍</span>／<span style="color:#3fb26b">騎馬</span>／<span style="color:#a374e0">弓</span>）　' +
-  '点線の輪＝戦闘中';
+  '部隊枠の色＝兵種（<span style="color:#c9a000">槍</span>／<span style="color:#3fb26b">騎馬</span>／<span style="color:#a374e0">弓</span>）　' +
+  '円＝戦闘範囲、点線の円＝交戦中';
