@@ -295,7 +295,7 @@ export class Simulation {
    * - 戦闘中（接敵中）の部隊は動かない
    * - 重なる移動は行わない。まず「重ならずに全量動ける部隊」を順に動かし、
    *   動けた部隊があれば繰り返す（前の部隊が進めば後ろも同じステップで進める）
-   * - 直進がふさがれた場合、接触する位置まで進む。敵を追う部隊は、残りの移動量で味方を回り込む
+   * - 直進がふさがれた場合、接触する位置まで進む。進軍中や敵を追う部隊は、残りの移動量で味方を回り込む
    */
   private moveUnits(endTime: number): Set<UnitState> {
     const cfg = this.cfg;
@@ -318,8 +318,10 @@ export class Simulation {
       if (delta) moves.push({ unit, delta, remaining: step });
     }
 
+    const blocked = new Map<UnitState, Move>();
     while (moves.length) {
-      this.applyMoves(moves);
+      for (const { unit } of moves) blocked.delete(unit);
+      for (const move of this.applyMoves(moves)) blocked.set(move.unit, move);
       const next: Move[] = [];
       let continues = false;
       for (const { unit, remaining } of moves) {
@@ -330,6 +332,7 @@ export class Simulation {
         const waypoint = unit.pathIdx;
         if (!unit.target) this.nextPathPoint(unit);
         const reachedWaypoint = unit.pathIdx !== waypoint;
+        if (reachedWaypoint) blocked.delete(unit);
         if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
         if (reachedWaypoint) {
           this.updateReaction(unit, endTime);
@@ -344,6 +347,13 @@ export class Simulation {
       // 経由点の先へ進む部隊がいれば、前が空く可能性のある部隊も再試行する。
       moves = continues ? next : [];
     }
+
+    // 前の部隊が経由点を越えた後も直進できない場合にだけ回り込む。
+    for (const move of blocked.values()) {
+      this.detourAroundAlly(move);
+      if (!move.unit.target) this.nextPathPoint(move.unit);
+      if (this.atGoal(move.unit)) arrived.add(move.unit);
+    }
     return arrived;
   }
 
@@ -352,7 +362,7 @@ export class Simulation {
     return dist(unit.pos, goal) <= this.cfg.goalRadius + EPS;
   }
 
-  private applyMoves(moves: Move[]): void {
+  private applyMoves(moves: Move[]): Move[] {
     let pending = moves;
     let progress = true;
     while (progress && pending.length) {
@@ -379,25 +389,29 @@ export class Simulation {
       this.moveUnit(unit, traveled);
       move.remaining -= len(traveled);
     }
-    for (const move of pending) this.detourAroundAlly(move);
+    return pending;
   }
 
   private detourAroundAlly(move: Move): void {
     const { unit, remaining } = move;
-    if (remaining <= EPS || unit.reaction !== 'advance' || !unit.target ||
-        this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
+    if (remaining <= EPS || this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
 
-    const towardTarget = sub(unit.target.pos, unit.pos);
+    const destination = unit.target
+      ? unit.reaction === 'advance' ? unit.target.pos : undefined
+      : unit.path[unit.pathIdx];
+    if (!destination) return;
+
+    const towardDestination = sub(destination, unit.pos);
     const clearance = this.cfg.allyCollisionDistance;
     const blocker = this.units.find((ally) =>
       ally !== unit && ally.alive && ally.side === unit.side && dist(unit.pos, ally.pos) <= clearance + EPS &&
-      maxFractionOutsideCircle(unit.pos, towardTarget, ally.pos, clearance, EPS) === 0);
-    if (!blocker) return;
+      maxFractionOutsideCircle(unit.pos, towardDestination, ally.pos, clearance, EPS) === 0);
+    if (!blocker || dist(destination, blocker.pos) < clearance - EPS) return;
 
     const radial = sub(unit.pos, blocker.pos);
     const radius = len(radial);
     if (radius <= EPS || radius < clearance - EPS) return;
-    const cross = radial.x * towardTarget.y - radial.y * towardTarget.x;
+    const cross = radial.x * towardDestination.y - radial.y * towardDestination.x;
     // いったん選んだ側を覚え、壁際などで次のステップに逆戻りしないようにする。
     const preferred = unit.detour?.blocker === blocker ? unit.detour.direction : cross < 0 ? -1 : 1;
     const opposite = preferred === 1 ? -1 : 1;
@@ -411,7 +425,6 @@ export class Simulation {
       if (firstFraction * halfStep <= EPS) continue;
       unit.detour = { blocker, direction };
       this.moveUnit(unit, scale(tangent, firstFraction));
-      move.remaining = 0;
       if (firstFraction < 1 || this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
       const sin = direction * Math.sin(angle);
       const cos = Math.cos(angle);

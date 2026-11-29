@@ -129,11 +129,11 @@ describe('補助的な確認', () => {
     }
   });
 
-  it('味方の戦闘範囲に入っても移動でき、0.6マスで止まる', () => {
+  it('味方が経由点を占めている間は0.6マス離れて待機する', () => {
     const setup: BattleSetup = {
       player: soloArmy([
         { id: 'front', type: 'spear', pos: { x: 5, y: 2 } },
-        { id: 'back', type: 'spear', pos: { x: 5, y: 1 }, path: [{ x: 5, y: 3 }] },
+        { id: 'back', type: 'spear', pos: { x: 5, y: 1 }, path: [{ x: 5, y: 2 }] },
       ]),
       enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 8 } }]),
     };
@@ -199,6 +199,27 @@ describe('補助的な確認', () => {
     const result = runBattle(setup, makeConfig({ timeLimit: 2.1 }));
     expect(result.frames[0].units[0].heading).toBeCloseTo(0, 6);
     expect(result.frames.at(-1)!.units[0].heading).toBeCloseTo(Math.PI / 2, 6);
+  });
+
+  it('矢印で進む部隊が味方を回り込み、元の経由点を順にたどる', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 2 } },
+        { id: 'back', type: 'spear', pos: { x: 5, y: 1 }, path: [{ x: 5, y: 3 }, { x: 7, y: 3 }] },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 8 } }]),
+    };
+    const cfg = makeConfig({ timeLimit: 8 });
+    const result = runBattle(setup, cfg);
+    const trace = result.frames.map((frame) => frame.units.find((u) => u.id === 'P:back')!);
+    expect(trace.some((u) => Math.abs(u.x - 5) > 0.1 && u.y < 2)).toBe(true);
+    expect(trace.some((u) => Math.hypot(u.x - 5, u.y - 3) < cfg.speed * cfg.dt)).toBe(true);
+    expect(trace.at(-1)).toMatchObject({ x: 7, y: 3 });
+    for (let i = 1; i < trace.length; i++) {
+      const u = trace[i];
+      expect(Math.hypot(u.x - 5, u.y - 2)).toBeGreaterThanOrEqual(cfg.allyCollisionDistance - 1e-6);
+      expect(Math.hypot(u.x - trace[i - 1].x, u.y - trace[i - 1].y)).toBeLessThanOrEqual(cfg.speed * cfg.dt + 1e-6);
+    }
   });
 
   it('右の弓隊が交戦中の味方の円周に沿って進み、同じ槍隊に接敵する', () => {
