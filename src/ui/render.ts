@@ -11,6 +11,7 @@ export const VIEW = {
 export const TYPE_LABEL: Record<UnitType, string> = { spear: '槍', cavalry: '騎', archer: '弓' };
 export const TYPE_NAME: Record<UnitType, string> = { spear: '槍隊', cavalry: '騎馬隊', archer: '弓隊' };
 const TYPE_COLOR: Record<UnitType, string> = { spear: '#f0c419', cavalry: '#3fb26b', archer: '#a374e0' };
+const MOVEMENT_RANGE_COLOR = '#286c69';
 const SIDE_COLOR: Record<Side, string> = { player: '#2f6fd6', enemy: '#d0413b' };
 export const ORDER_COLORS = ['#ff8c1a', '#17b6c4', '#e0479e', '#7cc242', '#8a6cff', '#f25c54', '#3aa0ff', '#c9a227', '#4fd1a5', '#b07cf0'];
 
@@ -170,13 +171,18 @@ export function drawUnit(
   ctx.restore();
 }
 
-/** 凸形と重ならないよう、戦闘範囲を先に描く。 */
-export function drawCombatRange(ctx: CanvasRenderingContext2D, view: View, pos: Vec, engaged = false): void {
+/** 味方の部隊中心が入れない範囲と、接敵する戦闘範囲を描く。 */
+export function drawUnitRanges(ctx: CanvasRenderingContext2D, view: View, pos: Vec, engaged = false): void {
   const c = view.toScreen(pos);
-  const radius = (view.cfg.unitDiameter / 2) * VIEW.scale;
   ctx.save();
   ctx.beginPath();
-  ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
+  ctx.arc(c.x, c.y, view.cfg.allyCollisionDistance * VIEW.scale, 0, Math.PI * 2);
+  ctx.strokeStyle = MOVEMENT_RANGE_COLOR;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, (view.cfg.unitDiameter / 2) * VIEW.scale, 0, Math.PI * 2);
   ctx.strokeStyle = engaged ? '#333' : 'rgba(40, 50, 64, 0.26)';
   ctx.lineWidth = engaged ? 2 : 1;
   if (engaged) ctx.setLineDash([3, 3]);
@@ -218,4 +224,5 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
 export const LEGEND_HTML =
   '<span style="color:#2f6fd6">●</span>プレイヤー　<span style="color:#d0413b">●</span>敵　' +
   '部隊枠の色＝兵種（<span style="color:#c9a000">槍</span>／<span style="color:#3fb26b">騎馬</span>／<span style="color:#a374e0">弓</span>）　' +
-  '円＝戦闘範囲、点線の円＝交戦中';
+  `<span style="color:${MOVEMENT_RANGE_COLOR}">青緑の円</span>＝味方の部隊中心が入れない範囲　` +
+  '灰色の円＝戦闘範囲、黒い点線＝交戦中';
