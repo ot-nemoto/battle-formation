@@ -29,12 +29,10 @@ for (const mode of ['all', 'single'] as DamageMode[]) {
 }
 
 // ---- 補助実験：団子型の配置を左右にずらす（矢印の終点は本陣中心のまま）----
-// プリセットどうしでは部隊が真正面から 1 対 1 でぶつかり、ダメージ方式の差が出ないため、
-// 斜めにぶつかって 1 部隊が複数の敵と接敵する状況を作って両方式を比べる。
+// 交戦位置の違いが複数接敵やダメージ方式にどう影響するかを比べる。
 import type { ArmySetup } from '../src/core';
 const shift = (a: ArmySetup, dx: number): ArmySetup => ({
   units: a.units.map((u) => ({ ...u, pos: { x: u.pos.x + dx, y: u.pos.y } })),
-  groups: a.groups.map((g) => ({ ...g, unitIds: [...g.unitIds], path: g.path.map((p) => ({ ...p })) })),
 });
 const multiContactSteps = (r: ReturnType<typeof runBattle>) =>
   r.frames.filter((f) => f.units.some((u) => f.units.filter((o) => o.side !== u.side && Math.hypot(o.x - u.x, o.y - u.y) <= 1 + 1e-6).length > 1)).length;

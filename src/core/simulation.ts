@@ -1,5 +1,5 @@
 import { EPS, makeConfig, type GameConfig } from './config';
-import { add, dist, len, maxFractionOutsideCircle, scale, stepToward, sub } from './geometry';
+import { add, dist, len, maxFractionOutsideCircle, scale, sub } from './geometry';
 import type {
   ArmySetup,
   BattleResult,
@@ -31,8 +31,8 @@ export function matchupMultiplier(attacker: UnitType, defender: UnitType, cfg: G
 export type BattleEvent =
   | { time: number; kind: 'contact'; a: string; b: string }
   | { time: number; kind: 'destroyed'; unit: string }
-  | { time: number; kind: 'reactStart'; group: string; target: string; reaction: Reaction }
-  | { time: number; kind: 'reactEnd'; group: string; target: string; why: 'destroyed' | 'lost' }
+  | { time: number; kind: 'reactStart'; unit: string; target: string; reaction: Reaction }
+  | { time: number; kind: 'reactEnd'; unit: string; target: string; why: 'destroyed' | 'lost' }
   | { time: number; kind: 'goal'; unit: string };
 
 interface UnitState {
@@ -42,17 +42,6 @@ interface UnitState {
   pos: Vec;
   strength: number;
   alive: boolean;
-  group: GroupState;
-  /** グループ基準点からの定位置のずれ */
-  offset: Vec;
-}
-
-interface GroupState {
-  id: string;
-  side: Side;
-  members: UnitState[];
-  /** グループ基準点（初期値はメンバー初期位置の重心） */
-  anchor: Vec;
   path: Vec[];
   /** 次に向かう矢印の点の番号（path.length なら矢印を消化済み＝待機） */
   pathIdx: number;
@@ -72,7 +61,6 @@ const qualify = (side: Side, id: string) => `${side === 'player' ? 'P' : 'E'}:${
 export class Simulation {
   readonly cfg: GameConfig;
   readonly units: UnitState[] = [];
-  readonly groups: GroupState[] = [];
   readonly events: BattleEvent[] = [];
   readonly frames: Frame[] = [];
   steps = 0;
@@ -100,45 +88,20 @@ export class Simulation {
   private addArmy(army: ArmySetup, side: Side): void {
     const errors = validateArmy(army, side, this.cfg);
     if (errors.length) throw new Error(`${side} の設定が不正です:\n${errors.join('\n')}`);
-    const byId = new Map(army.units.map((u) => [u.id, u]));
-    for (const g of army.groups) {
-      const setups = g.unitIds.map((id) => byId.get(id)!);
-      const anchor = {
-        x: setups.reduce((s, u) => s + u.pos.x, 0) / setups.length,
-        y: setups.reduce((s, u) => s + u.pos.y, 0) / setups.length,
-      };
-      const group: GroupState = {
-        id: qualify(side, g.id),
+    for (const unit of army.units) {
+      this.units.push({
+        id: qualify(side, unit.id),
         side,
-        members: [],
-        anchor,
-        path: g.path.map((p) => ({ ...p })),
+        type: unit.type,
+        pos: { ...unit.pos },
+        strength: this.cfg.unitStrength,
+        alive: true,
+        path: unit.path.map((point) => ({ ...point })),
         pathIdx: 0,
-        reaction: g.reaction,
+        reaction: unit.reaction,
         target: null,
-      };
-      for (const s of setups) {
-        const u: UnitState = {
-          id: qualify(side, s.id),
-          side,
-          type: s.type,
-          pos: { ...s.pos },
-          strength: this.cfg.unitStrength,
-          alive: true,
-          group,
-          offset: sub(s.pos, anchor),
-        };
-        group.members.push(u);
-      }
-      this.groups.push(group);
+      });
     }
-    // 部隊の処理順は設定の units の並び順に固定する
-    const order = new Map(army.units.map((u, i) => [qualify(side, u.id), i]));
-    const sideUnits = this.groups
-      .filter((g) => g.side === side)
-      .flatMap((g) => g.members)
-      .sort((a, b) => order.get(a.id)! - order.get(b.id)!);
-    this.units.push(...sideUnits);
   }
 
   private alive(side?: Side): UnitState[] {
@@ -207,15 +170,12 @@ export class Simulation {
     }
 
     // 4. 発見と反応
-    for (const g of this.groups) this.updateReaction(g, t);
+    for (const u of this.alive()) this.updateReaction(u, t);
 
-    // 5. グループ基準点の移動
-    for (const g of this.groups) this.moveAnchor(g);
-
-    // 6. 部隊の移動
+    // 5. 部隊の移動
     this.moveUnits();
 
-    // 7. 本陣到達の判定
+    // 6. 本陣到達の判定
     this.steps++;
     this.recordFrame();
     const reached: Record<Side, boolean> = { player: false, enemy: false };
@@ -231,7 +191,7 @@ export class Simulation {
       return this.finish(winner, 'goal');
     }
 
-    // 8. 制限時間
+    // 7. 制限時間
     if (this.time >= cfg.timeLimit - EPS) {
       const r = this.remaining();
       const diff = r.player - r.enemy;
@@ -259,96 +219,54 @@ export class Simulation {
     return this.contactStart.get(key) ?? Number.MAX_SAFE_INTEGER;
   }
 
-  private updateReaction(g: GroupState, t: number): void {
-    const members = g.members.filter((m) => m.alive);
-    if (members.length === 0) return;
+  private updateReaction(u: UnitState, t: number): void {
     const sight = this.cfg.sightRadius + EPS;
-    if (g.target) {
-      const tg = g.target;
-      const why = !tg.alive ? 'destroyed' : members.some((m) => dist(m.pos, tg.pos) <= sight) ? null : 'lost';
+    if (u.target) {
+      const target = u.target;
+      const why = !target.alive ? 'destroyed' : dist(u.pos, target.pos) > sight ? 'lost' : null;
       if (why === null) return;
-      this.events.push({ time: t, kind: 'reactEnd', group: g.id, target: tg.id, why });
-      g.target = null;
+      this.events.push({ time: t, kind: 'reactEnd', unit: u.id, target: target.id, why });
+      u.target = null;
     }
-    // 発見：最も近い敵（同距離なら処理順が先の敵）を「最初に発見した敵」とする
-    let best: UnitState | null = null;
-    let bestD = Infinity;
-    for (const e of this.units) {
-      if (!e.alive || e.side === g.side) continue;
-      let d = Infinity;
-      for (const m of members) d = Math.min(d, dist(m.pos, e.pos));
-      if (d <= sight && d < bestD) {
-        best = e;
-        bestD = d;
+
+    // 同距離なら処理順が先の敵を選ぶ
+    let bestDistance = Infinity;
+    for (const enemy of this.units) {
+      if (!enemy.alive || enemy.side === u.side) continue;
+      const distance = dist(u.pos, enemy.pos);
+      if (distance <= sight && distance < bestDistance) {
+        u.target = enemy;
+        bestDistance = distance;
       }
     }
-    if (best) {
-      g.target = best;
-      this.events.push({ time: t, kind: 'reactStart', group: g.id, target: best.id, reaction: g.reaction });
+    if (u.target) {
+      this.events.push({ time: t, kind: 'reactStart', unit: u.id, target: u.target.id, reaction: u.reaction });
     }
   }
 
-  /** 反応の基準となるメンバー：定位置が反応相手に最も近い生存メンバー */
-  private referenceSlot(g: GroupState, target: UnitState): Vec {
-    let best: Vec | null = null;
-    let bestD = Infinity;
-    for (const m of g.members) {
-      if (!m.alive) continue;
-      const slot = add(g.anchor, m.offset);
-      const d = dist(slot, target.pos);
-      if (d < bestD) {
-        best = slot;
-        bestD = d;
-      }
+  private movement(u: UnitState, step: number): Vec | null {
+    if (u.target) {
+      if (u.reaction === 'hold') return null;
+      const delta = sub(u.target.pos, u.pos);
+      const distance = len(delta);
+      if (distance <= EPS) return null;
+      if (u.reaction === 'retreat') return scale(delta, -step / distance);
+      const gap = distance - this.cfg.unitDiameter;
+      return gap > EPS ? scale(delta, Math.min(step, gap) / distance) : null;
     }
-    return best!;
-  }
 
-  private moveAnchor(g: GroupState): void {
-    const step = this.cfg.speed * this.cfg.dt;
-    if (!g.members.some((m) => m.alive)) return;
-    if (g.target) {
-      const tg = g.target;
-      if (g.reaction === 'hold') return;
-      const ref = this.referenceSlot(g, tg);
-      if (g.reaction === 'advance') {
-        const gap = dist(ref, tg.pos) - this.cfg.unitDiameter;
-        if (gap <= EPS) return;
-        const dir = sub(tg.pos, ref);
-        g.anchor = add(g.anchor, scale(dir, Math.min(step, gap) / len(dir)));
-        return;
-      }
-      // retreat
-      let dir = sub(ref, tg.pos);
-      if (len(dir) < EPS) dir = { x: 0, y: g.side === 'player' ? -1 : 1 };
-      const next = add(g.anchor, scale(dir, step / len(dir)));
-      // 引いた結果、戦場内にある定位置が戦場外に出るなら、そのステップは引かない
-      const inside = (p: Vec) => p.x >= -EPS && p.x <= this.cfg.fieldSize + EPS && p.y >= -EPS && p.y <= this.cfg.fieldSize + EPS;
-      for (const m of g.members) {
-        if (!m.alive) continue;
-        if (inside(add(g.anchor, m.offset)) && !inside(add(next, m.offset))) return;
-      }
-      g.anchor = next;
-      return;
+    // 経由点は実際に到達してから消化する。進路をふさがれた間はその点を目指す。
+    while (u.pathIdx < u.path.length) {
+      const delta = sub(u.path[u.pathIdx], u.pos);
+      const distance = len(delta);
+      if (distance > EPS) return scale(delta, Math.min(step, distance) / distance);
+      u.pathIdx++;
     }
-    // 矢印をたどる
-    let remaining = step;
-    while (remaining > EPS && g.pathIdx < g.path.length) {
-      const wp = g.path[g.pathIdx];
-      const d = dist(g.anchor, wp);
-      if (d <= remaining) {
-        g.anchor = { ...wp };
-        remaining -= d;
-        g.pathIdx++;
-      } else {
-        g.anchor = stepToward(g.anchor, wp, remaining);
-        remaining = 0;
-      }
-    }
+    return null;
   }
 
   /**
-   * 部隊の移動。各部隊は自分の定位置（基準点＋ずれ）へ最大 speed*dt 進む。
+   * 部隊の移動。各部隊は指示に従って最大 speed*dt 進む。
    * - 戦闘中（接敵中）の部隊は動かない
    * - 重なる移動は行わない。まず「重ならずに全量動ける部隊」を順に動かし、
    *   動けた部隊があれば繰り返す（前の部隊が進めば後ろも同じステップで進める）
@@ -370,9 +288,8 @@ export class Simulation {
     let pending: { u: UnitState; d: Vec }[] = [];
     for (const u of order) {
       if (this.engagedEnemies(u).length > 0) continue;
-      const slot = add(u.group.anchor, u.offset);
-      const d = sub(stepToward(u.pos, slot, step), u.pos);
-      if (len(d) > EPS) pending.push({ u, d });
+      const d = this.movement(u, step);
+      if (d) pending.push({ u, d });
     }
 
     let progress = true;

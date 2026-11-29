@@ -29,18 +29,6 @@ export function validateArmy(army: ArmySetup, side: Side, cfg: GameConfig): stri
       }
     }
   }
-  const assigned = new Map<string, string>();
-  for (const g of army.groups) {
-    if (g.unitIds.length === 0) errors.push(`空のグループ: ${g.id}`);
-    for (const id of g.unitIds) {
-      if (!ids.has(id)) errors.push(`グループ ${g.id} に存在しない部隊: ${id}`);
-      if (assigned.has(id)) errors.push(`部隊 ${id} が複数グループに所属: ${assigned.get(id)}, ${g.id}`);
-      assigned.set(id, g.id);
-    }
-  }
-  for (const id of ids) {
-    if (!assigned.has(id)) errors.push(`グループ未所属の部隊: ${id}`);
-  }
   return errors;
 }
 

@@ -14,13 +14,7 @@ export interface UnitSetup {
   type: UnitType;
   /** 初期位置（部隊の円の中心） */
   pos: Vec;
-}
-
-/** グループの指示 */
-export interface GroupSetup {
-  id: string;
-  unitIds: string[];
-  /** 進路の矢印（グループ基準点がたどる点列）。空なら待機 */
+  /** 部隊がたどる点列。空なら待機 */
   path: Vec[];
   reaction: Reaction;
 }
@@ -28,7 +22,6 @@ export interface GroupSetup {
 /** 一軍の編制・配置・指示 */
 export interface ArmySetup {
   units: UnitSetup[];
-  groups: GroupSetup[];
 }
 
 export interface BattleSetup {

@@ -70,25 +70,21 @@ button.on {
   background: #333;
   color: #fff;
 }
-table.groups {
+table.orders {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
   margin: 6px 0;
 }
-table.groups td {
+table.orders td {
   border-top: 1px solid #eee;
   padding: 4px 2px;
   vertical-align: middle;
 }
-table.groups tr.active {
+table.orders tr.active {
   background: #fff6d8;
 }
-table.groups .gname {
-  cursor: pointer;
-  text-decoration: underline dotted;
-}
-table.groups button {
+table.orders button {
   padding: 2px 6px;
   font-size: 12px;
 }

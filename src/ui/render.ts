@@ -12,7 +12,7 @@ export const TYPE_LABEL: Record<UnitType, string> = { spear: '槍', cavalry: '�
 export const TYPE_NAME: Record<UnitType, string> = { spear: '槍隊', cavalry: '騎馬隊', archer: '弓隊' };
 const TYPE_COLOR: Record<UnitType, string> = { spear: '#f0c419', cavalry: '#3fb26b', archer: '#a374e0' };
 const SIDE_COLOR: Record<Side, string> = { player: '#2f6fd6', enemy: '#d0413b' };
-export const GROUP_COLORS = ['#ff8c1a', '#17b6c4', '#e0479e', '#7cc242', '#8a6cff', '#f25c54', '#3aa0ff', '#c9a227', '#4fd1a5', '#b07cf0'];
+export const ORDER_COLORS = ['#ff8c1a', '#17b6c4', '#e0479e', '#7cc242', '#8a6cff', '#f25c54', '#3aa0ff', '#c9a227', '#4fd1a5', '#b07cf0'];
 
 /** 戦場座標 ⇔ 画面座標。プレイヤー（y 小）が画面下になるよう上下を反転する */
 export class View {
@@ -100,7 +100,7 @@ export interface UnitDrawOpts {
   selected?: boolean;
   engaged?: boolean;
   invalid?: boolean;
-  groupColor?: string;
+  orderColor?: string;
 }
 
 /** 部隊：兵種が分かる円＋残り兵数 */
@@ -127,11 +127,11 @@ export function drawUnit(
   ctx.lineWidth = 4;
   ctx.stroke();
   ctx.lineWidth = 1;
-  if (opts.groupColor) {
-    // グループの印：右上の小さな丸
+  if (opts.orderColor) {
+    // ルートの色：右上の小さな丸
     ctx.beginPath();
     ctx.arc(c.x + r * 0.75, c.y - r * 0.75, 6, 0, Math.PI * 2);
-    ctx.fillStyle = opts.groupColor;
+    ctx.fillStyle = opts.orderColor;
     ctx.fill();
     ctx.strokeStyle = '#fff';
     ctx.lineWidth = 1.5;
@@ -164,7 +164,7 @@ export function drawUnit(
   ctx.fillText(String(Math.ceil(strength)), c.x, c.y + 12);
 }
 
-/** 矢印（グループ基準点 → 点列）。基準点から最初の点までは点線 */
+/** 矢印（部隊の配置位置 → 点列）。基準点から最初の点までは点線 */
 export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec, path: Vec[], color: string): void {
   if (path.length === 0) return;
   const pts = path.map((p) => view.toScreen(p));
@@ -193,10 +193,6 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
   ctx.closePath();
   ctx.fill();
   ctx.lineWidth = 1;
-}
-
-export function centroid(ps: Vec[]): Vec {
-  return { x: ps.reduce((s, p) => s + p.x, 0) / ps.length, y: ps.reduce((s, p) => s + p.y, 0) / ps.length };
 }
 
 export const LEGEND_HTML =
