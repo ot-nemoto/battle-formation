@@ -201,11 +201,11 @@ describe('補助的な確認', () => {
     expect(result.frames.at(-1)!.units[0].heading).toBeCloseTo(Math.PI / 2, 6);
   });
 
-  it('矢印で進む部隊が味方を回り込み、元の経由点を順にたどる', () => {
+  it('味方が占める中間点を回り込み、残りの経由点を順にたどる', () => {
     const setup: BattleSetup = {
       player: soloArmy([
         { id: 'front', type: 'spear', pos: { x: 5, y: 2 } },
-        { id: 'back', type: 'spear', pos: { x: 5, y: 1 }, path: [{ x: 5, y: 3 }, { x: 7, y: 3 }] },
+        { id: 'back', type: 'spear', pos: { x: 5, y: 1 }, path: [{ x: 5, y: 1.3 }, { x: 5, y: 1.6 }, { x: 5, y: 1.9 }, { x: 5, y: 2.2 }, { x: 5, y: 2.5 }, { x: 5, y: 3 }, { x: 7, y: 3 }] },
       ]),
       enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 8 } }]),
     };
@@ -220,6 +220,18 @@ describe('補助的な確認', () => {
       expect(Math.hypot(u.x - 5, u.y - 2)).toBeGreaterThanOrEqual(cfg.allyCollisionDistance - 1e-6);
       expect(Math.hypot(u.x - trace[i - 1].x, u.y - trace[i - 1].y)).toBeLessThanOrEqual(cfg.speed * cfg.dt + 1e-6);
     }
+  });
+
+  it('味方の移動判定の接線上に引いた矢印を最後までたどれる', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 0, y: 2 } },
+        { id: 'back', type: 'spear', pos: { x: 0, y: 1 }, path: [{ x: 1.5, y: 3 }] },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 8 } }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 4 }));
+    expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:back')).toMatchObject({ x: 1.5, y: 3 });
   });
 
   it('右の弓隊が交戦中の味方の円周に沿って進み、同じ槍隊に接敵する', () => {

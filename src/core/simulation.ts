@@ -396,17 +396,28 @@ export class Simulation {
     const { unit, remaining } = move;
     if (remaining <= EPS || this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
 
-    const destination = unit.target
+    let destination = unit.target
       ? unit.reaction === 'advance' ? unit.target.pos : undefined
       : unit.path[unit.pathIdx];
     if (!destination) return;
 
-    const towardDestination = sub(destination, unit.pos);
     const clearance = this.cfg.allyCollisionDistance;
     const blocker = this.units.find((ally) =>
       ally !== unit && ally.alive && ally.side === unit.side && dist(unit.pos, ally.pos) <= clearance + EPS &&
-      maxFractionOutsideCircle(unit.pos, towardDestination, ally.pos, clearance, EPS) === 0);
-    if (!blocker || dist(destination, blocker.pos) < clearance - EPS) return;
+      maxFractionOutsideCircle(unit.pos, move.delta, ally.pos, clearance, EPS) === 0);
+    if (!blocker) return;
+
+    if (!unit.target && dist(destination, blocker.pos) < clearance - EPS) {
+      // 味方に重なる途中の点は飛ばす。終点がふさがれた場合は空くまで待つ。
+      let next = unit.pathIdx + 1;
+      while (next < unit.path.length && dist(unit.path[next], blocker.pos) < clearance - EPS) next++;
+      if (next === unit.path.length) return;
+      unit.pathIdx = next;
+      destination = unit.path[next];
+      const direct = sub(stepToward(unit.pos, destination, remaining), unit.pos);
+      if (maxFractionOutsideCircle(unit.pos, direct, blocker.pos, clearance, EPS) > 0) return;
+    }
+    const towardDestination = sub(destination, unit.pos);
 
     const radial = sub(unit.pos, blocker.pos);
     const radius = len(radial);
