@@ -40,7 +40,7 @@ export const DEFAULT_CONFIG: Readonly<GameConfig> = Object.freeze({
   unitStrength: 1000,
   unitsPerSide: 10,
   speed: 1,
-  sightRadius: 3,
+  sightRadius: 1,
   unitDiameter: 1,
   baseDamagePerSec: 100,
   advantageMultiplier: 1.5,
