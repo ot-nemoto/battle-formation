@@ -153,6 +153,9 @@ describe('補助的な確認', () => {
     expect(result.frames[engagedIndex - 1].units[0].heading).toBeCloseTo(Math.PI / 2, 6);
     expect(player.heading).toBeCloseTo(Math.atan2(enemy.y - player.y, enemy.x - player.x), 6);
     expect(enemy.heading).toBeCloseTo(Math.atan2(player.y - enemy.y, player.x - enemy.x), 6);
+    const next = result.frames[engagedIndex + 1].units;
+    expect(next[0].strength).toBeLessThan(player.strength);
+    expect(next[1].strength).toBeLessThan(enemy.strength);
   });
 
   it('凸の向きに使う値は最初の経由点と実際の移動方向を表す', () => {
@@ -217,9 +220,10 @@ describe('補助的な確認', () => {
         { id: 'y', type: 'spear', pos: { x: 6, y: 4 }, reaction: 'hold' },
       ]),
     };
-    const result = runBattle(setup, makeConfig({ sightRadius: 3, deployDepth: 6, timeLimit: 2 }));
+    const cfg = makeConfig({ sightRadius: 3, deployDepth: 6, timeLimit: 2 });
+    const result = runBattle(setup, cfg);
     expect(result.events).toContainEqual({ kind: 'contact', time: 0, a: 'P:a', b: 'E:x' });
-    expect(result.events).toContainEqual({ kind: 'contact', time: 1, a: 'P:b', b: 'E:y' });
+    expect(result.events).toContainEqual({ kind: 'contact', time: 1 / cfg.speed, a: 'P:b', b: 'E:y' });
   });
 
   it('経由点で敵を発見して後退したら次の経由点へ向かう', () => {
@@ -229,9 +233,11 @@ describe('補助的な確認', () => {
       ]),
       enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5, y: 7 }, reaction: 'hold' }]),
     };
-    const result = runBattle(setup, makeConfig({ sightRadius: 3, timeLimit: 3 }));
+    const cfg = makeConfig({ sightRadius: 3, timeLimit: 3 });
+    const result = runBattle(setup, cfg);
     expect(result.events.filter((event) => event.kind === 'reactStart' && event.unit === 'P:a')).toHaveLength(1);
-    expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:a')!.y).toBeCloseTo(2, 6);
+    // y=4 まで1マス進み、残り時間は自陣側へ移動する。
+    expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:a')!.y).toBeCloseTo(5 - cfg.timeLimit * cfg.speed, 6);
   });
 
   it('直線ルートに経由点を追加しても本陣への到達時間は変わらない', () => {
@@ -277,10 +283,12 @@ describe('補助的な確認', () => {
       ]),
       enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
     };
-    const result = runBattle(setup, makeConfig({ timeLimit: 0.05 }));
+    const cfg = makeConfig({ allyCollisionDistance: 1, timeLimit: 0.05 });
+    const result = runBattle(setup, cfg);
     const last = result.frames.at(-1)!.units;
-    expect(last.find((u) => u.id === 'P:front')!.y).toBeCloseTo(3.05, 6);
-    expect(last.find((u) => u.id === 'P:back')!.y).toBeCloseTo(2.05, 6);
+    const step = cfg.speed * cfg.dt;
+    expect(last.find((u) => u.id === 'P:front')!.y).toBeCloseTo(3 + step, 6);
+    expect(last.find((u) => u.id === 'P:back')!.y).toBeCloseTo(2 + step, 6);
   });
 
   it('部隊がそれぞれの経由点と索敵時の反応に従う', () => {
