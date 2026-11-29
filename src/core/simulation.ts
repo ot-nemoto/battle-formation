@@ -51,6 +51,7 @@ interface UnitState {
 
 interface Move {
   unit: UnitState;
+  from: Vec;
   delta: Vec;
   budget: number;
 }
@@ -179,15 +180,14 @@ export class Simulation {
     for (const u of this.alive()) this.updateReaction(u, t);
 
     // 5. 部隊の移動
-    this.moveUnits();
+    const arrived = this.moveUnits(t + dt);
 
     // 6. 本陣到達の判定
     this.steps++;
     this.recordFrame();
     const reached: Record<Side, boolean> = { player: false, enemy: false };
     for (const u of this.alive()) {
-      const goal = this.goals[u.side === 'player' ? 'enemy' : 'player'];
-      if (dist(u.pos, goal) <= cfg.goalRadius + EPS) {
+      if (arrived.has(u) || this.atGoal(u)) {
         reached[u.side] = true;
         this.events.push({ time: this.time, kind: 'goal', unit: u.id });
       }
@@ -277,7 +277,7 @@ export class Simulation {
    *   動けた部隊があれば繰り返す（前の部隊が進めば後ろも同じステップで進める）
    * - 最後まで全量動けない部隊は、重ならない位置（接触する位置）まで進んで止まる
    */
-  private moveUnits(): void {
+  private moveUnits(endTime: number): Set<UnitState> {
     const cfg = this.cfg;
     const step = cfg.speed * cfg.dt;
     // 処理順：両軍を交互に並べ、先手の軍をステップごとに入れ替える（片軍だけ有利にならないように）
@@ -290,29 +290,47 @@ export class Simulation {
       if (i < second.length) order.push(second[i]);
     }
 
+    const arrived = new Set<UnitState>();
     let moves: Move[] = [];
     for (const unit of order) {
       if (this.engagedEnemies(unit).length > 0) continue;
       const delta = this.movement(unit, step);
-      if (delta) moves.push({ unit, delta, budget: step });
+      if (delta) moves.push({ unit, from: unit.pos, delta, budget: step });
     }
 
     while (moves.length) {
       this.applyMoves(moves);
       const next: Move[] = [];
-      for (const { unit, delta, budget } of moves) {
-        if (unit.target) continue;
+      let continues = false;
+      for (const { unit, from, budget } of moves) {
+        if (this.atGoal(unit)) {
+          arrived.add(unit);
+          continue;
+        }
         const waypoint = unit.pathIdx;
-        // 経由点に着いた瞬間に確定し、同じステップの残りで次の区間を進む。
-        const point = this.nextPathPoint(unit);
-        const remaining = budget - len(delta);
-        if (!point || unit.pathIdx === waypoint || remaining <= EPS) continue;
-        if (this.engagedEnemies(unit).length > 0) continue;
-        const movement = sub(stepToward(unit.pos, point, remaining), unit.pos);
-        next.push({ unit, delta: movement, budget: remaining });
+        if (!unit.target) this.nextPathPoint(unit);
+        const reachedWaypoint = unit.pathIdx !== waypoint;
+        const remaining = budget - dist(from, unit.pos);
+        if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
+        if (reachedWaypoint) {
+          this.updateReaction(unit, endTime);
+          if (unit.target) continue;
+        }
+        const delta = this.movement(unit, remaining);
+        if (delta) {
+          next.push({ unit, from: unit.pos, delta, budget: remaining });
+          continues ||= reachedWaypoint;
+        }
       }
-      moves = next;
+      // 経由点の先へ進む部隊がいれば、前が空く可能性のある部隊も再試行する。
+      moves = continues ? next : [];
     }
+    return arrived;
+  }
+
+  private atGoal(unit: UnitState): boolean {
+    const goal = this.goals[unit.side === 'player' ? 'enemy' : 'player'];
+    return dist(unit.pos, goal) <= this.cfg.goalRadius + EPS;
   }
 
   private applyMoves(moves: Move[]): void {

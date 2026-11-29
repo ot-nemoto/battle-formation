@@ -149,6 +149,43 @@ describe('補助的な確認', () => {
     expect(withWaypoints.time).toBe(direct.time);
   });
 
+  it('同じステップに続きの経路があっても本陣到達を記録する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 5, y: 2.99 }, path: [{ x: 5, y: 9.005 }, { x: 5, y: 8 }] },
+      ]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 10 }));
+    expect(result.reason).toBe('goal');
+    expect(result.winner).toBe('player');
+  });
+
+  it('折り返す前の経由点から見えた敵にも反応する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 4.031 }, { x: 5, y: 0 }], reaction: 'retreat' },
+      ]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5, y: 7.03 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 3 }));
+    expect(result.events).toContainEqual(expect.objectContaining({ kind: 'reactStart', unit: 'P:a', target: 'E:b' }));
+  });
+
+  it('先行部隊が経由点を越えたら後続部隊も残りの移動量を使う', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 3.02 }, { x: 5, y: 10 }] },
+        { id: 'back', type: 'spear', pos: { x: 5, y: 2 }, path: [{ x: 5, y: 10 }] },
+      ]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 0.05 }));
+    const last = result.frames.at(-1)!.units;
+    expect(last.find((u) => u.id === 'P:front')!.y).toBeCloseTo(3.05, 6);
+    expect(last.find((u) => u.id === 'P:back')!.y).toBeCloseTo(2.05, 6);
+  });
+
   it('部隊がそれぞれの経由点と索敵時の反応に従う', () => {
     const setup: BattleSetup = {
       player: soloArmy([
