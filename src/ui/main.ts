@@ -319,6 +319,9 @@ function simulate(): FullResult {
 const REASON_LABEL = { goal: '本陣到達', annihilation: '全滅', timeout: '時間切れ（残り総兵数で判定）' } as const;
 const WINNER_LABEL = { player: 'プレイヤーの勝利', enemy: '敵の勝利', draw: '引き分け' } as const;
 
+// 倍率表示の「×1」は観戦用に調整した基準再生速度。
+const NORMAL_PLAYBACK_RATE = 0.65;
+
 function showBattle(): void {
   const cfg = configFor(plan);
   const view = new View(cfg);
@@ -405,7 +408,7 @@ function showBattle(): void {
 
   function tick(ts: number): void {
     if (lastTs !== null && playing) {
-      playT += ((ts - lastTs) / 1000) * speed;
+      playT += ((ts - lastTs) / 1000) * NORMAL_PLAYBACK_RATE * speed;
       if (playT >= result.time) {
         playT = result.time;
         playing = false;
