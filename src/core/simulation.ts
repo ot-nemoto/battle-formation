@@ -51,9 +51,8 @@ interface UnitState {
 
 interface Move {
   unit: UnitState;
-  from: Vec;
   delta: Vec;
-  budget: number;
+  remaining: number;
 }
 
 export interface SimulationState {
@@ -275,7 +274,7 @@ export class Simulation {
    * - 戦闘中（接敵中）の部隊は動かない
    * - 重なる移動は行わない。まず「重ならずに全量動ける部隊」を順に動かし、
    *   動けた部隊があれば繰り返す（前の部隊が進めば後ろも同じステップで進める）
-   * - 最後まで全量動けない部隊は、重ならない位置（接触する位置）まで進んで止まる
+   * - 直進がふさがれた場合、接触する位置まで進む。敵を追う部隊は、残りの移動量で味方を回り込む
    */
   private moveUnits(endTime: number): Set<UnitState> {
     const cfg = this.cfg;
@@ -295,14 +294,14 @@ export class Simulation {
     for (const unit of order) {
       if (this.engagedEnemies(unit).length > 0) continue;
       const delta = this.movement(unit, step);
-      if (delta) moves.push({ unit, from: unit.pos, delta, budget: step });
+      if (delta) moves.push({ unit, delta, remaining: step });
     }
 
     while (moves.length) {
       this.applyMoves(moves);
       const next: Move[] = [];
       let continues = false;
-      for (const { unit, from, budget } of moves) {
+      for (const { unit, remaining } of moves) {
         if (this.atGoal(unit)) {
           arrived.add(unit);
           continue;
@@ -310,7 +309,6 @@ export class Simulation {
         const waypoint = unit.pathIdx;
         if (!unit.target) this.nextPathPoint(unit);
         const reachedWaypoint = unit.pathIdx !== waypoint;
-        const remaining = budget - dist(from, unit.pos);
         if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
         if (reachedWaypoint) {
           this.updateReaction(unit, endTime);
@@ -318,7 +316,7 @@ export class Simulation {
         }
         const delta = this.movement(unit, remaining);
         if (delta) {
-          next.push({ unit, from: unit.pos, delta, budget: remaining });
+          next.push({ unit, delta, remaining });
           continues ||= reachedWaypoint;
         }
       }
@@ -343,6 +341,7 @@ export class Simulation {
         const { unit, delta } = move;
         if (this.allowedFraction(unit, delta) >= 1 - EPS) {
           unit.pos = add(unit.pos, delta);
+          move.remaining -= len(delta);
           progress = true;
         } else {
           rest.push(move);
@@ -350,18 +349,63 @@ export class Simulation {
       }
       pending = rest;
     }
-    for (const { unit, delta } of pending) {
+    for (const move of pending) {
+      const { unit, delta } = move;
       const fraction = this.allowedFraction(unit, delta);
-      if (fraction > EPS) unit.pos = add(unit.pos, scale(delta, fraction));
+      if (fraction <= EPS) continue;
+      const traveled = scale(delta, fraction);
+      unit.pos = add(unit.pos, traveled);
+      move.remaining -= len(traveled);
+    }
+    for (const move of pending) this.detourAroundAlly(move);
+  }
+
+  private detourAroundAlly(move: Move): void {
+    const { unit, remaining } = move;
+    if (remaining <= EPS || unit.reaction !== 'advance' || !unit.target ||
+        this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
+
+    const towardTarget = sub(unit.target.pos, unit.pos);
+    const blocker = this.units.find((ally) =>
+      ally !== unit && ally.alive && ally.side === unit.side && this.inContact(unit, ally) &&
+      maxFractionOutsideCircle(unit.pos, towardTarget, ally.pos, this.cfg.unitDiameter, EPS) === 0);
+    if (!blocker) return;
+
+    const radial = sub(unit.pos, blocker.pos);
+    const radius = len(radial);
+    if (radius < this.cfg.unitDiameter - EPS) return;
+    const cross = radial.x * towardTarget.y - radial.y * towardTarget.x;
+    const preferred = cross < 0 ? -1 : 1;
+
+    // 円の上を直線で結ぶと内側を横切るので、両端の接線を使って円の外側を回る。
+    const halfStep = remaining / 2;
+    const angle = 2 * Math.atan(halfStep / radius);
+    for (const direction of [preferred, -preferred]) {
+      const tangent = scale({ x: -radial.y, y: radial.x }, direction * halfStep / radius);
+      const firstFraction = this.allowedFraction(unit, tangent, blocker);
+      if (firstFraction * halfStep <= EPS) continue;
+      unit.pos = add(unit.pos, scale(tangent, firstFraction));
+      move.remaining = 0;
+      if (firstFraction < 1 || this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
+      const sin = direction * Math.sin(angle);
+      const cos = Math.cos(angle);
+      const end = add(blocker.pos, {
+        x: radial.x * cos - radial.y * sin,
+        y: radial.x * sin + radial.y * cos,
+      });
+      const last = sub(end, unit.pos);
+      const lastFraction = this.allowedFraction(unit, last, blocker);
+      unit.pos = add(unit.pos, scale(last, lastFraction));
+      return;
     }
   }
 
-  /** 変位 d のうち、他部隊と重ならず戦場から出ずに進める割合 */
-  private allowedFraction(u: UnitState, d: Vec): number {
+  /** 変位 d のうち、他部隊と重ならず戦場から出ずに進める割合。回り込み相手は接線で別途保証する。 */
+  private allowedFraction(u: UnitState, d: Vec, around?: UnitState): number {
     const cfg = this.cfg;
     let f = 1;
     for (const o of this.units) {
-      if (o === u || !o.alive) continue;
+      if (o === u || o === around || !o.alive) continue;
       f = Math.min(f, maxFractionOutsideCircle(u.pos, d, o.pos, cfg.unitDiameter, EPS));
       if (f <= 0) return 0;
     }
