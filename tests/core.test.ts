@@ -137,10 +137,10 @@ describe('補助的な確認', () => {
   it('回り込みたい側が戦場の端でふさがれていれば反対側へ動く', () => {
     const setup: BattleSetup = {
       player: soloArmy([
-        { id: 'front', type: 'spear', pos: { x: 10, y: 2 } },
-        { id: 'back', type: 'spear', pos: { x: 10, y: 1 } },
+        { id: 'front', type: 'spear', pos: { x: 9.8, y: 2 } },
+        { id: 'back', type: 'spear', pos: { x: 10, y: 2 - Math.sqrt(0.96) } },
       ]),
-      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 10, y: 3 }, reaction: 'hold' }]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9.8, y: 3 }, reaction: 'hold' }]),
     };
     const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 3 }));
     const back = result.frames[1].units.find((u) => u.id === 'P:back')!;

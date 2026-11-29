@@ -47,6 +47,7 @@ interface UnitState {
   pathIdx: number;
   reaction: Reaction;
   target: UnitState | null;
+  detour: { blocker: UnitState; direction: 1 | -1 } | null;
 }
 
 interface Move {
@@ -106,6 +107,7 @@ export class Simulation {
         pathIdx: 0,
         reaction: unit.reaction,
         target: null,
+        detour: null,
       });
     }
   }
@@ -232,6 +234,7 @@ export class Simulation {
       if (why === null) return;
       this.events.push({ time: t, kind: 'reactEnd', unit: u.id, target: target.id, why });
       u.target = null;
+      u.detour = null;
     }
 
     // 同距離なら処理順が先の敵を選ぶ
@@ -341,6 +344,7 @@ export class Simulation {
         const { unit, delta } = move;
         if (this.allowedFraction(unit, delta) >= 1 - EPS) {
           unit.pos = add(unit.pos, delta);
+          unit.detour = null;
           move.remaining -= len(delta);
           progress = true;
         } else {
@@ -375,15 +379,18 @@ export class Simulation {
     const radius = len(radial);
     if (radius < this.cfg.unitDiameter - EPS) return;
     const cross = radial.x * towardTarget.y - radial.y * towardTarget.x;
-    const preferred = cross < 0 ? -1 : 1;
+    // いったん選んだ側を覚え、壁際などで次のステップに逆戻りしないようにする。
+    const preferred = unit.detour?.blocker === blocker ? unit.detour.direction : cross < 0 ? -1 : 1;
+    const opposite = preferred === 1 ? -1 : 1;
 
     // 円の上を直線で結ぶと内側を横切るので、両端の接線を使って円の外側を回る。
     const halfStep = remaining / 2;
     const angle = 2 * Math.atan(halfStep / radius);
-    for (const direction of [preferred, -preferred]) {
+    for (const direction of [preferred, opposite] as const) {
       const tangent = scale({ x: -radial.y, y: radial.x }, direction * halfStep / radius);
       const firstFraction = this.allowedFraction(unit, tangent, blocker);
       if (firstFraction * halfStep <= EPS) continue;
+      unit.detour = { blocker, direction };
       unit.pos = add(unit.pos, scale(tangent, firstFraction));
       move.remaining = 0;
       if (firstFraction < 1 || this.atGoal(unit) || this.engagedEnemies(unit).length > 0) return;
