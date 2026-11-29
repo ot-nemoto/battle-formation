@@ -1,5 +1,5 @@
 import { EPS, makeConfig, type GameConfig } from './config';
-import { add, dist, len, maxFractionOutsideCircle, scale, sub } from './geometry';
+import { add, dist, len, maxFractionOutsideCircle, scale, stepToward, sub } from './geometry';
 import type {
   ArmySetup,
   BattleResult,
@@ -47,6 +47,12 @@ interface UnitState {
   pathIdx: number;
   reaction: Reaction;
   target: UnitState | null;
+}
+
+interface Move {
+  unit: UnitState;
+  delta: Vec;
+  budget: number;
 }
 
 export interface SimulationState {
@@ -255,14 +261,13 @@ export class Simulation {
       return gap > EPS ? scale(delta, Math.min(step, gap) / distance) : null;
     }
 
-    // 経由点は実際に到達してから消化する。進路をふさがれた間はその点を目指す。
-    while (u.pathIdx < u.path.length) {
-      const delta = sub(u.path[u.pathIdx], u.pos);
-      const distance = len(delta);
-      if (distance > EPS) return scale(delta, Math.min(step, distance) / distance);
-      u.pathIdx++;
-    }
-    return null;
+    const point = this.nextPathPoint(u);
+    return point ? sub(stepToward(u.pos, point, step), u.pos) : null;
+  }
+
+  private nextPathPoint(u: UnitState): Vec | undefined {
+    while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) u.pathIdx++;
+    return u.path[u.pathIdx];
   }
 
   /**
@@ -285,30 +290,51 @@ export class Simulation {
       if (i < second.length) order.push(second[i]);
     }
 
-    let pending: { u: UnitState; d: Vec }[] = [];
-    for (const u of order) {
-      if (this.engagedEnemies(u).length > 0) continue;
-      const d = this.movement(u, step);
-      if (d) pending.push({ u, d });
+    let moves: Move[] = [];
+    for (const unit of order) {
+      if (this.engagedEnemies(unit).length > 0) continue;
+      const delta = this.movement(unit, step);
+      if (delta) moves.push({ unit, delta, budget: step });
     }
 
+    while (moves.length) {
+      this.applyMoves(moves);
+      const next: Move[] = [];
+      for (const { unit, delta, budget } of moves) {
+        if (unit.target) continue;
+        const waypoint = unit.pathIdx;
+        // 経由点に着いた瞬間に確定し、同じステップの残りで次の区間を進む。
+        const point = this.nextPathPoint(unit);
+        const remaining = budget - len(delta);
+        if (!point || unit.pathIdx === waypoint || remaining <= EPS) continue;
+        if (this.engagedEnemies(unit).length > 0) continue;
+        const movement = sub(stepToward(unit.pos, point, remaining), unit.pos);
+        next.push({ unit, delta: movement, budget: remaining });
+      }
+      moves = next;
+    }
+  }
+
+  private applyMoves(moves: Move[]): void {
+    let pending = moves;
     let progress = true;
     while (progress && pending.length) {
       progress = false;
-      const rest: typeof pending = [];
-      for (const mv of pending) {
-        if (this.allowedFraction(mv.u, mv.d) >= 1 - EPS) {
-          mv.u.pos = add(mv.u.pos, mv.d);
+      const rest: Move[] = [];
+      for (const move of pending) {
+        const { unit, delta } = move;
+        if (this.allowedFraction(unit, delta) >= 1 - EPS) {
+          unit.pos = add(unit.pos, delta);
           progress = true;
         } else {
-          rest.push(mv);
+          rest.push(move);
         }
       }
       pending = rest;
     }
-    for (const mv of pending) {
-      const f = this.allowedFraction(mv.u, mv.d);
-      if (f > EPS) mv.u.pos = add(mv.u.pos, scale(mv.d, f));
+    for (const { unit, delta } of pending) {
+      const fraction = this.allowedFraction(unit, delta);
+      if (fraction > EPS) unit.pos = add(unit.pos, scale(delta, fraction));
     }
   }
 

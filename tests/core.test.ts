@@ -125,6 +125,30 @@ describe('補助的な確認', () => {
     expect(result.events).toContainEqual({ kind: 'contact', time: 1, a: 'P:b', b: 'E:y' });
   });
 
+  it('経由点で敵を発見して後退したら次の経由点へ向かう', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 4 }, { x: 5, y: 0 }], reaction: 'retreat' },
+      ]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5, y: 7 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 3 }));
+    expect(result.events.filter((event) => event.kind === 'reactStart' && event.unit === 'P:a')).toHaveLength(1);
+    expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:a')!.y).toBeCloseTo(2, 6);
+  });
+
+  it('直線ルートに経由点を追加しても本陣への到達時間は変わらない', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([{ id: 'a', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 10 }] }]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+    };
+    const direct = runBattle(setup);
+    setup.player.units[0].path.unshift(...Array.from({ length: 18 }, (_, i) => ({ x: 5, y: 3 + (i + 1) * 0.325 })));
+    const withWaypoints = runBattle(setup);
+    expect(withWaypoints.reason).toBe('goal');
+    expect(withWaypoints.time).toBe(direct.time);
+  });
+
   it('部隊がそれぞれの経由点と索敵時の反応に従う', () => {
     const setup: BattleSetup = {
       player: soloArmy([

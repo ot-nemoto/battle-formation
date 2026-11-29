@@ -32,7 +32,11 @@ for (const mode of ['all', 'single'] as DamageMode[]) {
 // 交戦位置の違いが複数接敵やダメージ方式にどう影響するかを比べる。
 import type { ArmySetup } from '../src/core';
 const shift = (a: ArmySetup, dx: number): ArmySetup => ({
-  units: a.units.map((u) => ({ ...u, pos: { x: u.pos.x + dx, y: u.pos.y } })),
+  units: a.units.map((u) => ({
+    ...u,
+    pos: { x: u.pos.x + dx, y: u.pos.y },
+    path: u.path.map((point, i) => i === u.path.length - 1 ? point : { x: point.x + dx, y: point.y }),
+  })),
 });
 const multiContactSteps = (r: ReturnType<typeof runBattle>) =>
   r.frames.filter((f) => f.units.some((u) => f.units.filter((o) => o.side !== u.side && Math.hypot(o.x - u.x, o.y - u.y) <= 1 + 1e-6).length > 1)).length;
