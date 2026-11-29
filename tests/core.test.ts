@@ -107,6 +107,8 @@ describe('補助的な確認', () => {
 
     const single = runBattle(setup, makeConfig({ deployDepth: 5, damageMode: 'single' }));
     expect(single.time).toBeCloseTo(5, 1);
+    // 向きも単一攻撃の対象 b と一致する。
+    expect(single.frames[0].units.find((u) => u.id === 'P:a')!.heading).toBeCloseTo(2 * Math.PI / 3, 6);
     // 1 部隊だけ方式：a は先に処理される b だけを攻撃 → b が 500、c が 1000
     expect(single.remaining.enemy).toBeCloseTo(1500, 0);
   });
@@ -137,6 +139,20 @@ describe('補助的な確認', () => {
     const back = result.frames.at(-1)!.units.find((u) => u.id === 'P:back')!;
     expect(back.y).toBeCloseTo(1.4, 6);
     expect(back.engaged).toBe(false);
+  });
+
+  it('接敵したフレームから両部隊が互いの方向を向く', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([{ id: 'a', type: 'spear', pos: { x: 5, y: 2.5 }, path: [{ x: 5, y: 3.5 }] }]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5.6, y: 3.8 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 1 }));
+    const engagedIndex = result.frames.findIndex((frame) => frame.units[0].engaged);
+    expect(engagedIndex).toBeGreaterThan(0);
+    const [player, enemy] = result.frames[engagedIndex].units;
+    expect(result.frames[engagedIndex - 1].units[0].heading).toBeCloseTo(Math.PI / 2, 6);
+    expect(player.heading).toBeCloseTo(Math.atan2(enemy.y - player.y, enemy.x - player.x), 6);
+    expect(enemy.heading).toBeCloseTo(Math.atan2(player.y - enemy.y, player.x - enemy.x), 6);
   });
 
   it('凸の向きに使う値は最初の経由点と実際の移動方向を表す', () => {
