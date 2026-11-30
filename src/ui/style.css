@@ -128,3 +128,22 @@ table.score tr.e td:first-child {
 .result.draw {
   border-left: 6px solid #888;
 }
+
+.field-line-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  padding: 4px 9px 7px;
+  border: 1px solid #d4dfe5;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.field-line-controls legend { padding: 0 4px; }
+.field-line-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.field-line-controls input { margin: 0; accent-color: #286c69; }

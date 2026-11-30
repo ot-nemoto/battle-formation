@@ -7,7 +7,10 @@ import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
 import { drawArrow, drawUnitRanges, drawField, drawUnit, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, View } from './render';
 import { showRules } from './rules';
-import { configFor, defaultPlan, loadPlan, savePlan, type PlayerPlan } from './state';
+import {
+  configFor, defaultPlan, FIELD_LINE_KEYS, loadFieldLines, loadPlan, saveFieldLines, savePlan,
+  type FieldLineVisibility, type PlayerPlan,
+} from './state';
 
 const app = document.getElementById('app')!;
 const rulesPage = document.createElement('main');
@@ -16,6 +19,34 @@ rulesPage.hidden = true;
 app.after(rulesPage);
 const RULES_LINK = '<a class="game-rules-link" href="#/rules">仕様・動作の確認</a>';
 let plan: PlayerPlan = loadPlan();
+const fieldLines = loadFieldLines();
+const FIELD_LINE_LABELS: Record<keyof FieldLineVisibility, string> = {
+  sight: '索敵範囲',
+  movement: '味方の進入制限',
+  combat: '戦闘範囲・交戦中',
+  route: '進軍の矢印',
+};
+
+function fieldLineControls(): string {
+  return `<fieldset class="field-line-controls">
+    <legend>表示する線</legend>
+    ${FIELD_LINE_KEYS.map((key) => `<label>
+      <input type="checkbox" name="field-line-${key}" ${fieldLines[key] ? 'checked' : ''}>
+      ${FIELD_LINE_LABELS[key]}
+    </label>`).join('')}
+  </fieldset>`;
+}
+
+function bindFieldLineControls(redraw: () => void): void {
+  for (const key of FIELD_LINE_KEYS) {
+    const input = app.querySelector<HTMLInputElement>(`[name="field-line-${key}"]`)!;
+    input.addEventListener('change', () => {
+      fieldLines[key] = input.checked;
+      saveFieldLines(fieldLines);
+      redraw();
+    });
+  }
+}
 
 const REACTION_LABEL: Record<Reaction, string> = { advance: '進む', hold: '止まる', retreat: '引く' };
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -45,6 +76,7 @@ function showSetup(): void {
     ${RULES_LINK}
     <div class="layout">
       <div>
+        ${fieldLineControls()}
         <canvas id="field"></canvas>
         <p class="hint" id="hint"></p>
         <p class="hint">${fieldLegend(cfg)}　色の点と矢印は各部隊の進軍ルート</p>
@@ -55,6 +87,7 @@ function showSetup(): void {
   const ctx = setupCanvas(canvas, view);
   const panel = document.getElementById('panel')!;
   const hint = document.getElementById('hint')!;
+  bindFieldLineControls(draw);
 
   const unitAt = (p: Vec) =>
     [...plan.army.units].reverse().find((u) => Math.hypot(u.pos.x - p.x, u.pos.y - p.y) <= cfg.unitDiameter / 2);
@@ -68,8 +101,10 @@ function showSetup(): void {
 
   function draw(): void {
     drawField(ctx, view, ['player']);
-    for (const u of plan.army.units) drawUnitRanges(ctx, view, u.pos);
-    for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id));
+    for (const u of plan.army.units) drawUnitRanges(ctx, view, u.pos, fieldLines);
+    if (fieldLines.route) {
+      for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id));
+    }
     if (drag?.kind === 'draw' && mode.kind === 'draw') {
       const { unitId } = mode;
       const unit = plan.army.units.find((u) => u.id === unitId)!;
@@ -79,7 +114,7 @@ function showSetup(): void {
       const path = drag?.kind === 'draw' && mode.kind === 'draw' && mode.unitId === u.id ? drag.points : u.path;
       drawUnit(ctx, view, u.pos, initialHeading(u.pos, path, 'player'), 'player', u.type, cfg.unitStrength, {
         selected: selected.has(u.id),
-        orderColor: u.path.length > 0 ? orderColor(u.id) : undefined,
+        orderColor: fieldLines.route && u.path.length > 0 ? orderColor(u.id) : undefined,
       });
     }
     if (drag?.kind === 'box') {
@@ -345,7 +380,11 @@ function showBattle(): void {
     <h1>自動配置戦略ゲーム（試作）— 戦闘</h1>
     ${RULES_LINK}
     <div class="layout">
-      <div><canvas id="field"></canvas><p class="hint">${fieldLegend(cfg)}</p></div>
+      <div>
+        ${fieldLineControls()}
+        <canvas id="field"></canvas>
+        <p class="hint">${fieldLegend(cfg)}</p>
+      </div>
       <div class="panel">
         <section>
           <p>敵：${esc(getPreset(plan.presetId).name)}／ダメージ方式：${plan.damageMode === 'all' ? '接敵中の全員へ' : '1 部隊だけへ'}</p>
@@ -377,6 +416,7 @@ function showBattle(): void {
   const playBtn = document.getElementById('play') as HTMLButtonElement;
   const seek = document.getElementById('seek') as HTMLInputElement;
   const resultBox = document.getElementById('result')!;
+  bindFieldLineControls(render);
 
   const lastIndex = () => result.frames.length - 1;
   const frameAt = (t: number): Frame => result.frames[Math.min(lastIndex(), Math.max(0, Math.floor(t / cfg.dt + 1e-9)))];
@@ -384,9 +424,11 @@ function showBattle(): void {
   function render(): void {
     const f = frameAt(playT);
     drawField(ctx, view, ['player', 'enemy']);
-    // 自軍の矢印のみ表示
-    for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id) + '99');
-    for (const u of f.units) drawUnitRanges(ctx, view, u, u.engaged);
+    if (fieldLines.route) {
+      // 自軍の矢印のみ表示
+      for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id) + '99');
+    }
+    for (const u of f.units) drawUnitRanges(ctx, view, u, fieldLines, u.engaged);
     for (const u of f.units) drawUnit(ctx, view, u, u.heading, u.side, u.type, u.strength);
 
     clock.textContent = `経過 ${f.time.toFixed(2)} 秒 ／ 制限 ${cfg.timeLimit} 秒`;

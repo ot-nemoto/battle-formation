@@ -1,6 +1,7 @@
 import type { GameConfig } from '../core/config';
 import type { Side, UnitType, Vec } from '../core/types';
 import { deployRange } from '../core/validate';
+import type { FieldLineVisibility } from './state';
 
 /** 画面表示用の定数（ゲームの数値ではない） */
 export const VIEW = {
@@ -173,29 +174,30 @@ export function drawUnit(
 }
 
 /** 部隊の索敵・味方の進入制限・戦闘の範囲を描く。 */
-export function drawUnitRanges(ctx: CanvasRenderingContext2D, view: View, pos: Vec, engaged = false): void {
+export function drawUnitRanges(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  pos: Vec,
+  visibility: FieldLineVisibility,
+  engaged = false,
+): void {
   const c = view.toScreen(pos);
+  function circle(radius: number, color: string, dash: number[] = [], width = 1): void {
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, radius * VIEW.scale, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.setLineDash(dash);
+    ctx.stroke();
+  }
+
   ctx.save();
-  ctx.beginPath();
-  ctx.arc(c.x, c.y, view.cfg.sightRadius * VIEW.scale, 0, Math.PI * 2);
-  ctx.strokeStyle = SIGHT_RANGE_COLOR;
-  ctx.lineWidth = 1;
-  ctx.setLineDash([2, 4]);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  ctx.beginPath();
-  ctx.arc(c.x, c.y, view.cfg.allyCollisionDistance * VIEW.scale, 0, Math.PI * 2);
-  ctx.strokeStyle = MOVEMENT_RANGE_COLOR;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(c.x, c.y, (view.cfg.unitDiameter / 2) * VIEW.scale, 0, Math.PI * 2);
-  ctx.strokeStyle = engaged ? '#333' : 'rgba(40, 50, 64, 0.26)';
-  ctx.lineWidth = engaged ? 2 : 1;
-  if (engaged) ctx.setLineDash([3, 3]);
-  ctx.stroke();
+  if (visibility.sight) circle(view.cfg.sightRadius, SIGHT_RANGE_COLOR, [2, 4]);
+  if (visibility.movement) circle(view.cfg.allyCollisionDistance, MOVEMENT_RANGE_COLOR);
+  if (visibility.combat) {
+    if (engaged) circle(view.cfg.unitDiameter / 2, '#333', [3, 3], 2);
+    else circle(view.cfg.unitDiameter / 2, 'rgba(40, 50, 64, 0.26)');
+  }
   ctx.restore();
 }
 
