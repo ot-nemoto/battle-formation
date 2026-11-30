@@ -5,7 +5,7 @@ import { runBattle, type BattleEvent } from '../core/simulation';
 import type { BattleResult, Frame, Reaction, Side, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
-import { drawArrow, drawUnitRanges, drawField, drawUnit, ORDER_COLORS, LEGEND_HTML, setupCanvas, TYPE_NAME, View } from './render';
+import { drawArrow, drawUnitRanges, drawField, drawUnit, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, View } from './render';
 import { configFor, defaultPlan, loadPlan, savePlan, type PlayerPlan } from './state';
 
 const app = document.getElementById('app')!;
@@ -40,7 +40,7 @@ function showSetup(): void {
       <div>
         <canvas id="field"></canvas>
         <p class="hint" id="hint"></p>
-        <p class="hint">${LEGEND_HTML}　色の点と矢印は各部隊の進軍ルート</p>
+        <p class="hint">${fieldLegend(cfg)}　色の点と矢印は各部隊の進軍ルート</p>
       </div>
       <div class="panel" id="panel"></div>
     </div>`;
@@ -337,7 +337,7 @@ function showBattle(): void {
   app.innerHTML = `
     <h1>自動配置戦略ゲーム（試作）— 戦闘</h1>
     <div class="layout">
-      <div><canvas id="field"></canvas><p class="hint">${LEGEND_HTML}</p></div>
+      <div><canvas id="field"></canvas><p class="hint">${fieldLegend(cfg)}</p></div>
       <div class="panel">
         <section>
           <p>敵：${esc(getPreset(plan.presetId).name)}／ダメージ方式：${plan.damageMode === 'all' ? '接敵中の全員へ' : '1 部隊だけへ'}</p>
