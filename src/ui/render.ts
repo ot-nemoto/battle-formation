@@ -189,10 +189,12 @@ export function drawBattleRipple(ctx: CanvasRenderingContext2D, view: View, ripp
 
 export function drawBattleAlert(ctx: CanvasRenderingContext2D, view: View, pos: Vec): void {
   const c = view.toScreen(pos);
-  const y = c.y - (view.cfg.allyCollisionDistance / 2) * VIEW.scale - 6;
+  const radius = 7;
+  const offset = (view.cfg.allyCollisionDistance / 2) * VIEW.scale + 6;
+  const y = c.y - offset >= radius ? c.y - offset : c.y + offset;
   ctx.save();
   ctx.beginPath();
-  ctx.arc(c.x, y, 7, 0, Math.PI * 2);
+  ctx.arc(c.x, y, radius, 0, Math.PI * 2);
   ctx.fillStyle = ALERT_COLOR;
   ctx.fill();
   ctx.fillStyle = '#fff';

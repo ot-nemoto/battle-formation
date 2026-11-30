@@ -497,15 +497,22 @@ export class Simulation {
   private updateRipples(units: UnitState[], time: number): BattleRipple[] {
     const { battleRippleRadius: maxRadius, battleRippleSpeed: speed, battleAlertDuration: duration, dt } = this.cfg;
     const frames: BattleRipple[] = [];
+    const previous = this.frames.at(-1);
     this.ripples = this.ripples.filter((signal) => {
-      const age = time - signal.startedAt;
+      const expiresAt = signal.startedAt + maxRadius / speed;
       // 最大半径に達したステップまで表示し、境界の部隊にも先に知らせる。
-      if (age - dt >= maxRadius / speed - EPS) return false;
-      const radius = Math.min(maxRadius, age * speed);
+      if (previous && previous.time >= expiresAt - EPS) return false;
+      const sampleTime = Math.min(time, expiresAt);
+      const radius = Math.min(maxRadius, (sampleTime - signal.startedAt) * speed);
+      const fraction = previous ? (sampleTime - previous.time) / dt : 1;
       for (const unit of units) {
-        if (signal.notified.has(unit) || dist(unit.pos, signal.center) > radius + EPS) continue;
+        if (signal.notified.has(unit)) continue;
+        // 波紋がステップ途中で止まる場合は、その時点の位置を前後のフレームから求める。
+        const prior = fraction < 1 - EPS ? previous?.units.find((u) => u.id === unit.id) : undefined;
+        const pos = prior ? add(prior, scale(sub(unit.pos, prior), fraction)) : unit.pos;
+        if (dist(pos, signal.center) > radius + EPS) continue;
         signal.notified.add(unit);
-        unit.alertUntil = time + duration;
+        unit.alertUntil = Math.max(unit.alertUntil, sampleTime + duration);
       }
       frames.push({ center: signal.center, radius });
       return true;

@@ -84,11 +84,11 @@ describe('段階1：戦闘コア', () => {
         { id: 'contact', type: 'spear', pos: { x: 5, y: 4 }, reaction: 'hold' },
         { id: 'near', type: 'spear', pos: { x: 3.55, y: 4 }, reaction: 'hold' },
         { id: 'edge', type: 'spear', pos: { x: 2.5, y: 4.5 }, reaction: 'hold' },
-        { id: 'outside', type: 'spear', pos: { x: 7.6, y: 4.5 }, reaction: 'hold' },
+        { id: 'outside', type: 'spear', pos: { x: 8.015, y: 4.5 }, path: [{ x: 7, y: 4.5 }], reaction: 'hold' },
       ]),
       enemy: soloArmy([
         { id: 'contact', type: 'spear', pos: { x: 5, y: 5 }, reaction: 'hold' },
-        { id: 'near', type: 'spear', pos: { x: 6.2, y: 5 }, reaction: 'hold' },
+        { id: 'near', type: 'spear', pos: { x: 5, y: 6 }, reaction: 'hold' },
       ]),
     };
     const cfg = makeConfig({ deployDepth: 5, timeLimit: 3 });
@@ -97,8 +97,10 @@ describe('段階1：戦闘コア', () => {
     expect(result.frames[0].ripples).toEqual([]);
     expect(result.frames[1].ripples).toEqual([{ center: { x: 5, y: 4.5 }, radius: 0.2 }]);
     expect(firstAlert('P:near')?.time).toBeCloseTo(0.4, 6);
-    expect(firstAlert('E:near')?.time).toBeCloseTo(0.35, 6);
+    expect(firstAlert('E:near')?.time).toBeCloseTo(0.4, 6);
     expect(firstAlert('P:edge')?.time).toBeCloseTo(0.65, 6);
+    // 波紋は0.625秒で止まり、この部隊はその後で半径内に入る。
+    expect(result.frames[13].units.find((u) => u.id === 'P:outside')!.x).toBeCloseTo(7.495, 6);
     expect(firstAlert('P:outside')).toBeUndefined();
     expect(result.events.some((e) => e.kind === 'reactStart' && e.unit === 'P:near')).toBe(false);
     expect(result.frames[13].ripples[0].radius).toBe(2.5);
