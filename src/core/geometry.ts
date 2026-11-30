@@ -32,8 +32,8 @@ export function maxFractionOutsideCircle(p: Vec, d: Vec, q: Vec, r: number, eps:
   const b = 2 * (f.x * d.x + f.y * d.y);
   const c = f.x * f.x + f.y * f.y - r * r;
   if (c <= eps) {
-    // すでに接触（または重なり）している：離れる・接線方向なら可、近づくなら不可
-    return b < 0 ? 0 : 1;
+    // 接線上では内積の丸め誤差を許す。変位の長さで補正し、判定をステップ幅に依存させない。
+    return b < -2 * eps * Math.sqrt(a) ? 0 : 1;
   }
   const disc = b * b - 4 * a * c;
   if (disc <= 0) return 1;
