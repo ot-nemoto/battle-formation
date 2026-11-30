@@ -63,6 +63,21 @@ describe('段階1：戦闘コア', () => {
     expect(r.remaining.player).toBe(1000);
   });
 
+  it('既定の索敵範囲では敵が1マス離れている時点で両軍が発見する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([{ id: 'a', type: 'spear', pos: { x: 5, y: 4 } }]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5, y: 5.01 } }]),
+    };
+    const cfg = makeConfig({ deployDepth: 5, timeLimit: 0.1 });
+    expect(runBattle(setup, cfg).events).toEqual([]);
+    setup.enemy.units[0].pos.y = 5;
+    const result = runBattle(setup, cfg);
+    expect(result.events.filter((event) => event.kind === 'reactStart')).toEqual([
+      { kind: 'reactStart', time: 0, unit: 'P:a', target: 'E:b', reaction: 'advance' },
+      { kind: 'reactStart', time: 0, unit: 'E:b', target: 'P:a', reaction: 'advance' },
+    ]);
+  });
+
   it('決定性：同じ入力で 2 回実行すると完全一致する', () => {
     const setup = tenVsTen();
     for (const mode of ['all', 'single'] as const) {
@@ -119,7 +134,7 @@ describe('補助的な確認', () => {
         { id: 'spear', type: 'spear', pos: { x: 5.2, y: 2 + Math.sqrt(0.96) }, reaction: 'hold' },
       ]),
     };
-    const cfg = makeConfig({ deployDepth: 8, timeLimit: 1 });
+    const cfg = makeConfig({ sightRadius: 3, deployDepth: 8, timeLimit: 1 });
     const result = runBattle(setup, cfg);
     const firstMove = result.frames[1].units.find((u) => u.id === 'P:right')!;
     expect(firstMove.y).toBeGreaterThan(2);
@@ -142,7 +157,7 @@ describe('補助的な確認', () => {
       ]),
       enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9.8, y: 3 }, reaction: 'hold' }]),
     };
-    const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 3 }));
+    const result = runBattle(setup, makeConfig({ sightRadius: 3, deployDepth: 7, timeLimit: 3 }));
     const back = result.frames[1].units.find((u) => u.id === 'P:back')!;
     expect(back.x).toBeLessThan(10);
     expect(result.events).toContainEqual(expect.objectContaining({ kind: 'contact', a: 'P:back', b: 'E:enemy' }));
@@ -159,7 +174,7 @@ describe('補助的な確認', () => {
         { id: 'y', type: 'spear', pos: { x: 6, y: 4 }, reaction: 'hold' },
       ]),
     };
-    const result = runBattle(setup, makeConfig({ deployDepth: 6, timeLimit: 2 }));
+    const result = runBattle(setup, makeConfig({ sightRadius: 3, deployDepth: 6, timeLimit: 2 }));
     expect(result.events).toContainEqual({ kind: 'contact', time: 0, a: 'P:a', b: 'E:x' });
     expect(result.events).toContainEqual({ kind: 'contact', time: 1, a: 'P:b', b: 'E:y' });
   });
@@ -171,7 +186,7 @@ describe('補助的な確認', () => {
       ]),
       enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5, y: 7 }, reaction: 'hold' }]),
     };
-    const result = runBattle(setup, makeConfig({ timeLimit: 3 }));
+    const result = runBattle(setup, makeConfig({ sightRadius: 3, timeLimit: 3 }));
     expect(result.events.filter((event) => event.kind === 'reactStart' && event.unit === 'P:a')).toHaveLength(1);
     expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:a')!.y).toBeCloseTo(2, 6);
   });
@@ -207,7 +222,7 @@ describe('補助的な確認', () => {
       ]),
       enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5, y: 7.03 }, reaction: 'hold' }]),
     };
-    const result = runBattle(setup, makeConfig({ timeLimit: 3 }));
+    const result = runBattle(setup, makeConfig({ sightRadius: 3, timeLimit: 3 }));
     expect(result.events).toContainEqual(expect.objectContaining({ kind: 'reactStart', unit: 'P:a', target: 'E:b' }));
   });
 
@@ -233,7 +248,7 @@ describe('補助的な確認', () => {
       ]),
       enemy: soloArmy([{ id: 'z', type: 'spear', pos: { x: 7, y: 5 }, reaction: 'hold' }]),
     };
-    const result = runBattle(setup, makeConfig({ deployDepth: 5, timeLimit: 3 }));
+    const result = runBattle(setup, makeConfig({ sightRadius: 3, deployDepth: 5, timeLimit: 3 }));
     const last = result.frames.at(-1)!.units;
     const a = last.find((u) => u.id === 'P:a')!;
     expect(a.x).toBeCloseTo(4, 6);
