@@ -446,10 +446,10 @@ function showBattle(): void {
       for (const ripple of f.ripples) drawBattleRipple(ctx, view, ripple);
     }
     for (const u of f.units) drawUnitRanges(ctx, view, u, fieldLines, u.engaged);
-    for (const u of f.units) drawUnit(ctx, view, u, u.heading, u.side, u.type, u.strength);
     for (const u of f.units) {
       if (u.alerted && !u.engaged) drawBattleAlert(ctx, view, u);
     }
+    for (const u of f.units) drawUnit(ctx, view, u, u.heading, u.side, u.type, u.strength);
 
     clock.textContent = `経過 ${f.time.toFixed(2)} 秒 ／ 制限 ${cfg.timeLimit} 秒`;
     const sum = (s: Side) => f.units.filter((u) => u.side === s).reduce((a, u) => a + u.strength, 0);

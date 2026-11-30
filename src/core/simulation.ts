@@ -68,6 +68,12 @@ interface Move {
   remaining: number;
 }
 
+interface MovementSegment {
+  start: Vec;
+  delta: Vec;
+  distance: number;
+}
+
 export interface SimulationState {
   time: number;
   steps: number;
@@ -88,6 +94,7 @@ export class Simulation {
   /** 接敵の開始ステップ（キー：両部隊の内部ID） */
   private contactStart = new Map<string, number>();
   private ripples: RippleSignal[] = [];
+  private readonly stepMovement = new Map<UnitState, MovementSegment[]>();
   private readonly goals: Record<Side, Vec>;
 
   constructor(setup: BattleSetup, cfg: GameConfig = makeConfig()) {
@@ -144,6 +151,7 @@ export class Simulation {
   /** 1 ステップ進める */
   step(): void {
     if (this.finished) return;
+    this.stepMovement.clear();
     const cfg = this.cfg;
     const dt = cfg.dt;
     const t = this.time;
@@ -523,8 +531,26 @@ export class Simulation {
   }
 
   private moveUnit(unit: UnitState, delta: Vec): void {
+    const distance = len(delta);
+    if (distance > EPS) {
+      if (this.ripples.length > 0) {
+        const segment = { start: unit.pos, delta, distance };
+        const path = this.stepMovement.get(unit);
+        if (path) path.push(segment);
+        else this.stepMovement.set(unit, [segment]);
+      }
+      unit.heading = Math.atan2(delta.y, delta.x);
+    }
     unit.pos = add(unit.pos, delta);
-    if (len(delta) > EPS) unit.heading = Math.atan2(delta.y, delta.x);
+  }
+
+  private positionDuringStep(unit: UnitState, elapsed: number): Vec {
+    let remaining = this.cfg.speed * elapsed;
+    for (const { start, delta, distance } of this.stepMovement.get(unit) ?? []) {
+      if (remaining < distance) return add(start, scale(delta, remaining / distance));
+      remaining -= distance;
+    }
+    return unit.pos;
   }
 
   private remaining(): Record<Side, number> {
@@ -534,7 +560,7 @@ export class Simulation {
   }
 
   private updateRipples(units: UnitState[], time: number): BattleRipple[] {
-    const { battleRippleRadius: maxRadius, battleRippleSpeed: speed, battleAlertDuration: duration, dt } = this.cfg;
+    const { battleRippleRadius: maxRadius, battleRippleSpeed: speed, battleAlertDuration: duration } = this.cfg;
     const frames: BattleRipple[] = [];
     const previous = this.frames.at(-1);
     this.ripples = this.ripples.filter((signal) => {
@@ -543,12 +569,12 @@ export class Simulation {
       if (previous && previous.time >= expiresAt - EPS) return false;
       const sampleTime = Math.min(time, expiresAt);
       const radius = Math.min(maxRadius, (sampleTime - signal.startedAt) * speed);
-      const fraction = previous ? (sampleTime - previous.time) / dt : 1;
       for (const unit of units) {
         if (signal.notified.has(unit)) continue;
-        // 波紋がステップ途中で止まる場合は、その時点の位置を前後のフレームから求める。
-        const prior = fraction < 1 - EPS ? previous?.units.find((u) => u.id === unit.id) : undefined;
-        const pos = prior ? add(prior, scale(sub(unit.pos, prior), fraction)) : unit.pos;
+        // 波紋がステップ途中で止まる場合は、経由点や移動終了を含む経路上の位置を使う。
+        const pos = previous && sampleTime < time - EPS
+          ? this.positionDuringStep(unit, sampleTime - previous.time)
+          : unit.pos;
         if (dist(pos, signal.center) > radius + EPS) continue;
         signal.notified.add(unit);
         const until = sampleTime + duration;

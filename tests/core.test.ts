@@ -112,6 +112,15 @@ describe('段階1：戦闘コア', () => {
     const disabled = runBattle(setup, { ...cfg, battleRippleRadius: 0 });
     expect(disabled.frames.every((frame) => !frame.ripples.length && frame.units.every((u) => !u.alerted))).toBe(true);
     expect(disabled.events.some((e) => e.kind === 'reactStart' && e.unit === 'P:near')).toBe(false);
+
+    // 波紋が止まるまでに進軍を終えた場合は、同じステップ内の静止時間も考慮する。
+    setup.player.units[3].pos.x = 7.995;
+    setup.player.units[3].path = [{ x: 7.499, y: 4.5 }];
+    const arrived = runBattle(setup, cfg);
+    expect(arrived.frames[13].units.find((u) => u.id === 'P:outside')).toMatchObject({ alerted: true });
+    expect(arrived.events).toContainEqual(expect.objectContaining({
+      kind: 'reactStart', unit: 'P:outside', target: 'E:contact', reaction: 'hold', source: 'ripple',
+    }));
   });
 
   it('狼煙だけを受けた部隊は指示に従い、進む部隊は表示が消えても追って攻撃する', () => {
