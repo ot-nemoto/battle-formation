@@ -109,6 +109,45 @@ describe('補助的な確認', () => {
     }
   });
 
+  it('右の弓隊が交戦中の味方の円周に沿って進み、同じ槍隊に接敵する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'left', type: 'archer', pos: { x: 5, y: 2 } },
+        { id: 'right', type: 'archer', pos: { x: 6, y: 2 } },
+      ]),
+      enemy: soloArmy([
+        { id: 'spear', type: 'spear', pos: { x: 5.2, y: 2 + Math.sqrt(0.96) }, reaction: 'hold' },
+      ]),
+    };
+    const cfg = makeConfig({ deployDepth: 8, timeLimit: 1 });
+    const result = runBattle(setup, cfg);
+    const firstMove = result.frames[1].units.find((u) => u.id === 'P:right')!;
+    expect(firstMove.y).toBeGreaterThan(2);
+    expect(Math.hypot(firstMove.x - 5, firstMove.y - 2)).toBeCloseTo(cfg.unitDiameter, 6);
+    expect(result.events).toContainEqual(expect.objectContaining({ kind: 'contact', a: 'P:right', b: 'E:spear' }));
+
+    const right = result.frames.map((frame) => frame.units.find((u) => u.id === 'P:right')!);
+    for (let i = 1; i < right.length; i++) {
+      expect(Math.hypot(right[i].x - right[i - 1].x, right[i].y - right[i - 1].y))
+        .toBeLessThanOrEqual(cfg.speed * cfg.dt + 1e-6);
+      expect(Math.hypot(right[i].x - 5, right[i].y - 2)).toBeGreaterThanOrEqual(cfg.unitDiameter - 1e-6);
+    }
+  });
+
+  it('回り込みたい側が戦場の端でふさがれていれば反対側へ動く', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 9.8, y: 2 } },
+        { id: 'back', type: 'spear', pos: { x: 10, y: 2 - Math.sqrt(0.96) } },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9.8, y: 3 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 3 }));
+    const back = result.frames[1].units.find((u) => u.id === 'P:back')!;
+    expect(back.x).toBeLessThan(10);
+    expect(result.events).toContainEqual(expect.objectContaining({ kind: 'contact', a: 'P:back', b: 'E:enemy' }));
+  });
+
   it('部隊が個別に索敵し、隣の部隊が交戦中でも自分の目標に向かう', () => {
     const setup: BattleSetup = {
       player: soloArmy([
