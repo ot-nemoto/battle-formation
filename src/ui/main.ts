@@ -5,7 +5,7 @@ import { runBattle, type BattleEvent } from '../core/simulation';
 import type { BattleResult, Frame, Reaction, Side, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
-import { drawArrow, drawUnitRanges, drawField, drawUnit, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, View } from './render';
+import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, View } from './render';
 import { showRules } from './rules';
 import {
   configFor, defaultPlan, FIELD_LINE_KEYS, loadFieldLines, loadPlan, saveFieldLines, savePlan,
@@ -25,12 +25,13 @@ const FIELD_LINE_LABELS: Record<keyof FieldLineVisibility, string> = {
   movement: '味方の進入制限',
   combat: '戦闘範囲・交戦中',
   route: '進軍の矢印',
+  ripple: '狼煙の波紋',
 };
 
-function fieldLineControls(): string {
+function fieldLineControls(inBattle = false): string {
   return `<fieldset class="field-line-controls">
     <legend>表示する線</legend>
-    ${FIELD_LINE_KEYS.map((key) => `<label>
+    ${FIELD_LINE_KEYS.filter((key) => inBattle || key !== 'ripple').map((key) => `<label>
       <input type="checkbox" name="field-line-${key}" ${fieldLines[key] ? 'checked' : ''}>
       ${FIELD_LINE_LABELS[key]}
     </label>`).join('')}
@@ -39,8 +40,8 @@ function fieldLineControls(): string {
 
 function bindFieldLineControls(redraw: () => void): void {
   for (const key of FIELD_LINE_KEYS) {
-    const input = app.querySelector<HTMLInputElement>(`[name="field-line-${key}"]`)!;
-    input.addEventListener('change', () => {
+    const input = app.querySelector<HTMLInputElement>(`[name="field-line-${key}"]`);
+    input?.addEventListener('change', () => {
       fieldLines[key] = input.checked;
       saveFieldLines(fieldLines);
       redraw();
@@ -270,6 +271,12 @@ function showSetup(): void {
             <option value="single" ${plan.damageMode === 'single' ? 'selected' : ''}>1 部隊だけへ</option>
           </select>
         </div>
+        <div class="row">
+          <label for="ripple-radius">狼煙の最大半径</label>
+          <input type="range" id="ripple-radius" min="0" max="${cfg.fieldSize}" step="0.1" value="${configFor(plan).battleRippleRadius}">
+          <output id="ripple-radius-value" for="ripple-radius">${configFor(plan).battleRippleRadius} マス</output>
+        </div>
+        <p class="small">0マスで狼煙を無効にします。</p>
       </section>
       <section>
         <button id="start" class="primary">戦闘開始</button>
@@ -326,6 +333,13 @@ function showSetup(): void {
       plan.damageMode = (e.target as HTMLSelectElement).value as PlayerPlan['damageMode'];
       commit();
     });
+    const rippleRadius = panel.querySelector<HTMLInputElement>('#ripple-radius')!;
+    const rippleValue = panel.querySelector<HTMLOutputElement>('#ripple-radius-value')!;
+    rippleRadius.addEventListener('input', () => {
+      plan.battleRippleRadius = rippleRadius.valueAsNumber;
+      rippleValue.value = `${rippleRadius.value} マス`;
+    });
+    rippleRadius.addEventListener('change', () => savePlan(plan));
     panel.querySelector('#start')!.addEventListener('click', () => {
       errors = validateArmyForMatch(plan.army, 'player', configFor(plan));
       if (errors.length) {
@@ -381,9 +395,9 @@ function showBattle(): void {
     ${RULES_LINK}
     <div class="layout">
       <div>
-        ${fieldLineControls()}
+        ${fieldLineControls(true)}
         <canvas id="field"></canvas>
-        <p class="hint">${fieldLegend(cfg)}</p>
+        <p class="hint">${fieldLegend(cfg)}　橙の波紋＝狼煙、！＝危機を感知</p>
       </div>
       <div class="panel">
         <section>
@@ -428,8 +442,14 @@ function showBattle(): void {
       // 自軍の矢印のみ表示
       for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id) + '99');
     }
+    if (fieldLines.ripple) {
+      for (const ripple of f.ripples) drawBattleRipple(ctx, view, ripple);
+    }
     for (const u of f.units) drawUnitRanges(ctx, view, u, fieldLines, u.engaged);
     for (const u of f.units) drawUnit(ctx, view, u, u.heading, u.side, u.type, u.strength);
+    for (const u of f.units) {
+      if (u.alerted && !u.engaged) drawBattleAlert(ctx, view, u);
+    }
 
     clock.textContent = `経過 ${f.time.toFixed(2)} 秒 ／ 制限 ${cfg.timeLimit} 秒`;
     const sum = (s: Side) => f.units.filter((u) => u.side === s).reduce((a, u) => a + u.strength, 0);

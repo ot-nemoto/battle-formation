@@ -19,6 +19,12 @@ export interface GameConfig {
   combatTurnSpeed: number;
   /** 索敵半径（中心間距離） */
   sightRadius: number;
+  /** 接敵地点から広がる狼煙の最大半径。0なら無効 */
+  battleRippleRadius: number;
+  /** 狼煙の波紋が広がる速さ（マス毎秒） */
+  battleRippleSpeed: number;
+  /** 波紋が届いてから危機を感知している時間（秒） */
+  battleAlertDuration: number;
   /** 接敵する中心間距離（戦闘範囲の円の直径） */
   unitDiameter: number;
   /** 味方同士の戦闘中の移動を制限する中心間距離 */
@@ -49,6 +55,9 @@ export const DEFAULT_CONFIG: Readonly<GameConfig> = Object.freeze({
   speed: DEFAULT_MOVE_SPEED,
   combatTurnSpeed: DEFAULT_MOVE_SPEED * TURN_PER_TILE,
   sightRadius: 1.5,
+  battleRippleRadius: 2.5,
+  battleRippleSpeed: 4,
+  battleAlertDuration: 2,
   unitDiameter: 1,
   allyCollisionDistance: 0.6,
   baseDamagePerSec: 100,

@@ -7,6 +7,7 @@ export interface PlayerPlan {
   army: ArmySetup;
   presetId: string;
   damageMode: DamageMode;
+  battleRippleRadius?: number;
 }
 
 interface LegacyPlan {
@@ -22,11 +23,11 @@ const STORAGE_KEY = 'battle-formation:plan:v2';
 const LEGACY_STORAGE_KEY = 'battle-formation:plan:v1';
 
 const FIELD_LINE_STORAGE_KEY = 'battle-formation:field-lines';
-export const FIELD_LINE_KEYS = ['sight', 'movement', 'combat', 'route'] as const;
+export const FIELD_LINE_KEYS = ['sight', 'movement', 'combat', 'route', 'ripple'] as const;
 export type FieldLineVisibility = Record<(typeof FIELD_LINE_KEYS)[number], boolean>;
 
 export function loadFieldLines(): FieldLineVisibility {
-  const visibility: FieldLineVisibility = { sight: true, movement: true, combat: true, route: true };
+  const visibility: FieldLineVisibility = { sight: true, movement: true, combat: true, route: true, ripple: true };
   try {
     const saved = JSON.parse(localStorage.getItem(FIELD_LINE_STORAGE_KEY) ?? 'null') as Partial<FieldLineVisibility> | null;
     for (const key of FIELD_LINE_KEYS) {
@@ -48,7 +49,11 @@ export function saveFieldLines(visibility: FieldLineVisibility): void {
 }
 
 export function configFor(plan: PlayerPlan): GameConfig {
-  return makeConfig({ damageMode: plan.damageMode });
+  const radius = plan.battleRippleRadius;
+  const battleRippleRadius = typeof radius === 'number' && Number.isFinite(radius)
+    ? Math.min(Math.max(radius, 0), DEFAULT_CONFIG.fieldSize)
+    : DEFAULT_CONFIG.battleRippleRadius;
+  return makeConfig({ damageMode: plan.damageMode, battleRippleRadius });
 }
 
 /** 初期状態：槍4・騎馬3・弓3 を2列に並べる（矢印なし・反応「進む」） */

@@ -78,6 +78,37 @@ describe('段階1：戦闘コア', () => {
     ]);
   });
 
+  it('接敵で生まれた狼煙が近い部隊から順に届き、最大半径で止まる', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'contact', type: 'spear', pos: { x: 5, y: 4 }, reaction: 'hold' },
+        { id: 'near', type: 'spear', pos: { x: 3.55, y: 4 }, reaction: 'hold' },
+        { id: 'edge', type: 'spear', pos: { x: 2.5, y: 4.5 }, reaction: 'hold' },
+        { id: 'outside', type: 'spear', pos: { x: 7.6, y: 4.5 }, reaction: 'hold' },
+      ]),
+      enemy: soloArmy([
+        { id: 'contact', type: 'spear', pos: { x: 5, y: 5 }, reaction: 'hold' },
+        { id: 'near', type: 'spear', pos: { x: 6.2, y: 5 }, reaction: 'hold' },
+      ]),
+    };
+    const cfg = makeConfig({ deployDepth: 5, timeLimit: 3 });
+    const result = runBattle(setup, cfg);
+    const firstAlert = (id: string) => result.frames.find((frame) => frame.units.some((u) => u.id === id && u.alerted));
+    expect(result.frames[0].ripples).toEqual([]);
+    expect(result.frames[1].ripples).toEqual([{ center: { x: 5, y: 4.5 }, radius: 0.2 }]);
+    expect(firstAlert('P:near')?.time).toBeCloseTo(0.4, 6);
+    expect(firstAlert('E:near')?.time).toBeCloseTo(0.35, 6);
+    expect(firstAlert('P:edge')?.time).toBeCloseTo(0.65, 6);
+    expect(firstAlert('P:outside')).toBeUndefined();
+    expect(result.events.some((e) => e.kind === 'reactStart' && e.unit === 'P:near')).toBe(false);
+    expect(result.frames[13].ripples[0].radius).toBe(2.5);
+    expect(result.frames[14].ripples).toEqual([]);
+    expect(result.frames.at(-1)!.units.every((u) => !u.alerted)).toBe(true);
+
+    const disabled = runBattle(setup, { ...cfg, battleRippleRadius: 0 });
+    expect(disabled.frames.every((frame) => !frame.ripples.length && frame.units.every((u) => !u.alerted))).toBe(true);
+  });
+
   it('決定性：同じ入力で 2 回実行すると完全一致する', () => {
     const setup = tenVsTen();
     for (const mode of ['all', 'single'] as const) {

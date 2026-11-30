@@ -3,6 +3,7 @@ import { add, dist, initialHeading, len, maxFractionOutsideCircle, scale, stepTo
 import type {
   ArmySetup,
   BattleResult,
+  BattleRipple,
   BattleSetup,
   EndReason,
   Frame,
@@ -43,12 +44,19 @@ interface UnitState {
   heading: number;
   strength: number;
   alive: boolean;
+  alertUntil: number;
   path: Vec[];
   /** 次に向かう矢印の点の番号（path.length なら矢印を消化済み＝待機） */
   pathIdx: number;
   reaction: Reaction;
   target: UnitState | null;
   detour: { blocker: UnitState; direction: 1 | -1 } | null;
+}
+
+interface RippleSignal {
+  center: Vec;
+  startedAt: number;
+  notified: Set<UnitState>;
 }
 
 interface Move {
@@ -76,6 +84,7 @@ export class Simulation {
   result: Omit<BattleResult, 'frames'> | null = null;
   /** 接敵の開始ステップ（キー：両部隊の内部ID） */
   private contactStart = new Map<string, number>();
+  private ripples: RippleSignal[] = [];
   private readonly goals: Record<Side, Vec>;
 
   constructor(setup: BattleSetup, cfg: GameConfig = makeConfig()) {
@@ -105,6 +114,7 @@ export class Simulation {
         heading: initialHeading(unit.pos, unit.path, side),
         strength: this.cfg.unitStrength,
         alive: true,
+        alertUntil: 0,
         path: unit.path.map((point) => ({ ...point })),
         pathIdx: 0,
         reaction: unit.reaction,
@@ -145,6 +155,9 @@ export class Simulation {
         if (!this.contactStart.has(key)) {
           this.contactStart.set(key, this.steps);
           this.events.push({ time: t, kind: 'contact', a: u.id, b: e.id });
+          if (cfg.battleRippleRadius > EPS && cfg.battleRippleSpeed > EPS) {
+            this.ripples.push({ center: scale(add(u.pos, e.pos), 0.5), startedAt: t, notified: new Set() });
+          }
         }
       }
     }
@@ -481,21 +494,43 @@ export class Simulation {
     return r;
   }
 
+  private updateRipples(units: UnitState[], time: number): BattleRipple[] {
+    const { battleRippleRadius: maxRadius, battleRippleSpeed: speed, battleAlertDuration: duration, dt } = this.cfg;
+    const frames: BattleRipple[] = [];
+    this.ripples = this.ripples.filter((signal) => {
+      const age = time - signal.startedAt;
+      // 最大半径に達したステップまで表示し、境界の部隊にも先に知らせる。
+      if (age - dt >= maxRadius / speed - EPS) return false;
+      const radius = Math.min(maxRadius, age * speed);
+      for (const unit of units) {
+        if (signal.notified.has(unit) || dist(unit.pos, signal.center) > radius + EPS) continue;
+        signal.notified.add(unit);
+        unit.alertUntil = time + duration;
+      }
+      frames.push({ center: signal.center, radius });
+      return true;
+    });
+    return frames;
+  }
+
   private recordFrame(): void {
+    const time = this.time;
+    const units = this.alive();
+    const ripples = this.updateRipples(units, time);
     this.frames.push({
-      time: this.time,
-      units: this.units
-        .filter((u) => u.alive)
-        .map((u) => ({
-          id: u.id,
-          side: u.side,
-          type: u.type,
-          x: u.pos.x,
-          y: u.pos.y,
-          heading: u.heading,
-          strength: u.strength,
-          engaged: this.engagedEnemies(u).length > 0,
-        })),
+      time,
+      ripples,
+      units: units.map((u) => ({
+        id: u.id,
+        side: u.side,
+        type: u.type,
+        x: u.pos.x,
+        y: u.pos.y,
+        heading: u.heading,
+        strength: u.strength,
+        engaged: this.engagedEnemies(u).length > 0,
+        alerted: u.alertUntil > time + EPS,
+      })),
     });
   }
 

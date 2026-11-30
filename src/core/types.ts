@@ -42,11 +42,18 @@ export interface UnitSnapshot {
   heading: number;
   strength: number;
   engaged: boolean;
+  alerted: boolean;
+}
+
+export interface BattleRipple {
+  center: Vec;
+  radius: number;
 }
 
 export interface Frame {
   time: number;
   units: UnitSnapshot[];
+  ripples: BattleRipple[];
 }
 
 export interface BattleResult {

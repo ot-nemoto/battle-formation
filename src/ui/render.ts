@@ -1,5 +1,5 @@
 import type { GameConfig } from '../core/config';
-import type { Side, UnitType, Vec } from '../core/types';
+import type { BattleRipple, Side, UnitType, Vec } from '../core/types';
 import { deployRange } from '../core/validate';
 import type { FieldLineVisibility } from './state';
 
@@ -12,6 +12,7 @@ export const VIEW = {
 export const TYPE_LABEL: Record<UnitType, string> = { spear: '槍', cavalry: '騎', archer: '弓' };
 export const TYPE_NAME: Record<UnitType, string> = { spear: '槍隊', cavalry: '騎馬隊', archer: '弓隊' };
 const TYPE_COLOR: Record<UnitType, string> = { spear: '#f0c419', cavalry: '#3fb26b', archer: '#a374e0' };
+const ALERT_COLOR = '#a64b1c';
 const SIGHT_RANGE_COLOR = '#7177a8';
 const MOVEMENT_RANGE_COLOR = '#286c69';
 const SIDE_COLOR: Record<Side, string> = { player: '#2f6fd6', enemy: '#d0413b' };
@@ -170,6 +171,35 @@ export function drawUnit(
   const count = String(Math.ceil(strength));
   ctx.strokeText(count, c.x, c.y + 9);
   ctx.fillText(count, c.x, c.y + 9);
+  ctx.restore();
+}
+
+export function drawBattleRipple(ctx: CanvasRenderingContext2D, view: View, ripple: BattleRipple): void {
+  const c = view.toScreen(ripple.center);
+  const progress = ripple.radius / view.cfg.battleRippleRadius;
+  ctx.save();
+  ctx.globalAlpha = 0.85 - 0.5 * progress;
+  ctx.strokeStyle = ALERT_COLOR;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(c.x, c.y, ripple.radius * VIEW.scale, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawBattleAlert(ctx: CanvasRenderingContext2D, view: View, pos: Vec): void {
+  const c = view.toScreen(pos);
+  const y = c.y - (view.cfg.allyCollisionDistance / 2) * VIEW.scale - 6;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(c.x, y, 7, 0, Math.PI * 2);
+  ctx.fillStyle = ALERT_COLOR;
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('!', c.x, y);
   ctx.restore();
 }
 
