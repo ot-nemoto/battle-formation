@@ -80,9 +80,9 @@ export function showRules(root: HTMLElement, cfg: GameConfig, playbackRate: numb
       <table class="rules-table">
         <tbody>
           <tr><th scope="row">移動と旋回</th><td>毎秒${cfg.speed}マス。接敵後は90度に${fmt((Math.PI / 2) / cfg.combatTurnSpeed)}秒。</td></tr>
-          <tr><th scope="row">索敵と接敵</th><td>敵を中心間${cfg.sightRadius}マスで索敵。中心間${cfg.unitDiameter}マスで接敵し、正面を向き終えてから攻撃する。</td></tr>
+          <tr><th scope="row">索敵と接敵</th><td>敵を中心間${cfg.sightRadius}マスで索敵。中心間${cfg.unitDiameter}マスで接敵。接敵中の敵のうち最初に接敵した相手に旋回し、向き終えてから攻撃する。同時なら部隊の処理順で決める。</td></tr>
           <tr><th scope="row">味方の間隔</th><td>戦闘中は中心間${cfg.allyCollisionDistance}マス。味方2部隊の間を直進するには、その中心間が${fmt(cfg.allyCollisionDistance * 2)}マス以上必要。</td></tr>
-          <tr><th scope="row">ダメージ</th><td>接敵した相手1部隊につき毎秒${cfg.baseDamagePerSec}が基準。兵種で有利なら${cfg.advantageMultiplier}倍、不利ならその逆数。「接敵中の全員へ」は各相手、「1部隊だけへ」は最初に接敵した相手に適用。角度の倍率は現在100%。</td></tr>
+          <tr><th scope="row">ダメージ</th><td>接敵した相手1部隊につき毎秒${cfg.baseDamagePerSec}が基準。兵種で有利なら${cfg.advantageMultiplier}倍、不利ならその逆数。「接敵中の全員へ」は向いている方向にかかわらず接敵中の各相手に適用。「1部隊だけへ」は旋回先の相手に適用。角度の倍率は現在100%。</td></tr>
           <tr><th scope="row">等倍再生</th><td>実時間1秒あたり、戦闘時間${fmt(playbackRate)}秒。</td></tr>
         </tbody>
       </table>
