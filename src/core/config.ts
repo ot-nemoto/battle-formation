@@ -15,6 +15,8 @@ export interface GameConfig {
   unitsPerSide: number;
   /** 移動速度（毎秒） */
   speed: number;
+  /** 接敵時の旋回速度（ラジアン毎秒） */
+  combatTurnSpeed: number;
   /** 索敵半径（中心間距離） */
   sightRadius: number;
   /** 接敵する中心間距離（戦闘範囲の円の直径） */
@@ -42,6 +44,7 @@ export const DEFAULT_CONFIG: Readonly<GameConfig> = Object.freeze({
   unitStrength: 1000,
   unitsPerSide: 10,
   speed: 0.8,
+  combatTurnSpeed: Math.PI,
   sightRadius: 1,
   unitDiameter: 1,
   allyCollisionDistance: 0.6,

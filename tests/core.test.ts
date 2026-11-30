@@ -101,14 +101,16 @@ describe('補助的な確認', () => {
     };
     const all = runBattle(setup, cfg);
     expect(all.winner).toBe('enemy');
-    expect(all.time).toBeCloseTo(5, 1);
+    const turnSteps = Math.ceil((Math.PI / 6) / (cfg.combatTurnSpeed * cfg.dt));
+    const endTime = 5 + turnSteps * cfg.dt;
+    expect(all.time).toBeCloseTo(endTime, 6);
     // 全員へ方式：a は b, c それぞれに 100/秒 → 5 秒で 500 ずつ
     expect(all.remaining.enemy).toBeCloseTo(1000, 0);
 
     const single = runBattle(setup, makeConfig({ deployDepth: 5, damageMode: 'single' }));
-    expect(single.time).toBeCloseTo(5, 1);
+    expect(single.time).toBeCloseTo(endTime, 6);
     // 向きも単一攻撃の対象 b と一致する。
-    expect(single.frames[0].units.find((u) => u.id === 'P:a')!.heading).toBeCloseTo(2 * Math.PI / 3, 6);
+    expect(single.frames[turnSteps].units.find((u) => u.id === 'P:a')!.heading).toBeCloseTo(2 * Math.PI / 3, 6);
     // 1 部隊だけ方式：a は先に処理される b だけを攻撃 → b が 500、c が 1000
     expect(single.remaining.enemy).toBeCloseTo(1500, 0);
   });
@@ -141,21 +143,50 @@ describe('補助的な確認', () => {
     expect(back.engaged).toBe(false);
   });
 
-  it('接敵したフレームから両部隊が互いの方向を向く', () => {
+  it('接敵後は旋回してから攻撃し、向きがそろった次のステップで兵数が減る', () => {
     const setup: BattleSetup = {
       player: soloArmy([{ id: 'a', type: 'spear', pos: { x: 5, y: 2.5 }, path: [{ x: 5, y: 3.5 }] }]),
       enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5.6, y: 3.8 }, reaction: 'hold' }]),
     };
-    const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 1 }));
+    const cfg = makeConfig({ deployDepth: 7, timeLimit: 1.5 });
+    const result = runBattle(setup, cfg);
     const engagedIndex = result.frames.findIndex((frame) => frame.units[0].engaged);
     expect(engagedIndex).toBeGreaterThan(0);
     const [player, enemy] = result.frames[engagedIndex].units;
-    expect(result.frames[engagedIndex - 1].units[0].heading).toBeCloseTo(Math.PI / 2, 6);
-    expect(player.heading).toBeCloseTo(Math.atan2(enemy.y - player.y, enemy.x - player.x), 6);
-    expect(enemy.heading).toBeCloseTo(Math.atan2(player.y - enemy.y, player.x - enemy.x), 6);
-    const next = result.frames[engagedIndex + 1].units;
-    expect(next[0].strength).toBeLessThan(player.strength);
-    expect(next[1].strength).toBeLessThan(enemy.strength);
+    expect(player.heading).toBeCloseTo(Math.PI / 2, 6);
+    const heading = Math.atan2(enemy.y - player.y, enemy.x - player.x);
+    const turnStep = cfg.combatTurnSpeed * cfg.dt;
+    expect(result.frames[engagedIndex + 1].units[0].heading).toBeCloseTo(player.heading - turnStep, 6);
+    const alignedIndex = engagedIndex + Math.ceil((player.heading - heading) / turnStep);
+    for (const frame of result.frames.slice(engagedIndex, alignedIndex + 1)) {
+      expect(frame.units.map((u) => u.strength)).toEqual([1000, 1000]);
+    }
+    const [alignedPlayer, alignedEnemy] = result.frames[alignedIndex].units;
+    expect(alignedPlayer.heading).toBeCloseTo(heading, 6);
+    expect(alignedEnemy.heading).toBeCloseTo(Math.atan2(player.y - enemy.y, player.x - enemy.x), 6);
+    expect(result.frames[alignedIndex + 1].units.map((u) => u.strength)).toEqual([995, 995]);
+  });
+
+  it('正面を向いている部隊は、相手が旋回中でも攻撃する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([{ id: 'a', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 6, y: 3 }] }]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 6, y: 3 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 0.05 }));
+    expect(result.frames[1].units.map((u) => u.strength)).toEqual([1000, 995]);
+  });
+
+  it.each([[1.2, true], [1.19, false]])('味方の中心間が %s マスなら中央を通れるか %s', (width, passes) => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'left', type: 'spear', pos: { x: 5 - width / 2, y: 2 } },
+        { id: 'right', type: 'spear', pos: { x: 5 + width / 2, y: 2 } },
+        { id: 'moving', type: 'spear', pos: { x: 5, y: 1 }, path: [{ x: 5, y: 3 }] },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 8 } }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 3 }));
+    expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:moving')!.y > 2).toBe(passes);
   });
 
   it('凸の向きに使う値は最初の経由点と実際の移動方向を表す', () => {

@@ -150,11 +150,13 @@ export class Simulation {
     }
     for (const key of [...this.contactStart.keys()]) if (!liveKeys.has(key)) this.contactStart.delete(key);
 
-    // 2. 戦闘（両軍同時に減る）
+    // 2. 旋回と戦闘（正面を向いている部隊だけが攻撃し、ダメージは同時に反映する）
     const damage = new Map<UnitState, number>();
     for (const [u, es] of engaged) {
       if (es.length === 0) continue;
-      const targets = cfg.damageMode === 'all' ? es : [this.pickCombatTarget(u, es)];
+      const target = this.pickCombatTarget(u, es);
+      if (this.turnTowardEnemy(u, target)) continue;
+      const targets = cfg.damageMode === 'all' ? es : [target];
       for (const e of targets) {
         const d = cfg.baseDamagePerSec * matchupMultiplier(u.type, e.type, cfg) * dt;
         damage.set(e, (damage.get(e) ?? 0) + d);
@@ -221,6 +223,20 @@ export class Simulation {
       }
     }
     return best;
+  }
+
+  /** このステップに旋回した部隊は、次のステップから攻撃できる。 */
+  private turnTowardEnemy(unit: UnitState, target: UnitState): boolean {
+    const direction = sub(target.pos, unit.pos);
+    if (len(direction) <= EPS) return false;
+    const heading = Math.atan2(direction.y, direction.x);
+    const difference = heading - unit.heading;
+    const turn = Math.atan2(Math.sin(difference), Math.cos(difference));
+    if (Math.abs(turn) <= EPS) return false;
+
+    const maxTurn = this.cfg.combatTurnSpeed * this.cfg.dt;
+    unit.heading = Math.abs(turn) <= maxTurn + EPS ? heading : unit.heading + Math.sign(turn) * maxTurn;
+    return true;
   }
 
   private contactStartOf(a: UnitState, b: UnitState): number {
@@ -446,22 +462,16 @@ export class Simulation {
       time: this.time,
       units: this.units
         .filter((u) => u.alive)
-        .map((u) => {
-          const enemies = this.engagedEnemies(u);
-          const target = enemies.length ? this.pickCombatTarget(u, enemies) : undefined;
-          const direction = target && sub(target.pos, u.pos);
-          const heading = direction && len(direction) > EPS ? Math.atan2(direction.y, direction.x) : u.heading;
-          return {
-            id: u.id,
-            side: u.side,
-            type: u.type,
-            x: u.pos.x,
-            y: u.pos.y,
-            heading,
-            strength: u.strength,
-            engaged: !!target,
-          };
-        }),
+        .map((u) => ({
+          id: u.id,
+          side: u.side,
+          type: u.type,
+          x: u.pos.x,
+          y: u.pos.y,
+          heading: u.heading,
+          strength: u.strength,
+          engaged: this.engagedEnemies(u).length > 0,
+        })),
     });
   }
 
