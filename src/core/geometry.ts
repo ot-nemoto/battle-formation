@@ -1,10 +1,17 @@
-import type { Vec } from './types';
+import { EPS } from './config';
+import type { Side, Vec } from './types';
 
 export const add = (a: Vec, b: Vec): Vec => ({ x: a.x + b.x, y: a.y + b.y });
 export const sub = (a: Vec, b: Vec): Vec => ({ x: a.x - b.x, y: a.y - b.y });
 export const scale = (a: Vec, k: number): Vec => ({ x: a.x * k, y: a.y * k });
 export const len = (a: Vec): number => Math.hypot(a.x, a.y);
 export const dist = (a: Vec, b: Vec): number => Math.hypot(a.x - b.x, a.y - b.y);
+
+/** 最初の経由点を向く。経路がなければ敵陣側を向く。 */
+export function initialHeading(pos: Vec, path: Vec[], side: Side): number {
+  const point = path.find((p) => dist(pos, p) > EPS);
+  return point ? Math.atan2(point.y - pos.y, point.x - pos.x) : side === 'player' ? Math.PI / 2 : -Math.PI / 2;
+}
 
 /** a から b へ最大 maxStep だけ進んだ点 */
 export function stepToward(a: Vec, b: Vec, maxStep: number): Vec {

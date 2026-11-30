@@ -111,7 +111,7 @@ describe('補助的な確認', () => {
     expect(single.remaining.enemy).toBeCloseTo(1500, 0);
   });
 
-  it('部隊同士は重ならない', () => {
+  it('味方と敵それぞれの移動判定距離を下回らない', () => {
     const sim = new Simulation(tenVsTen());
     while (!sim.finished) {
       sim.step();
@@ -119,9 +119,36 @@ describe('補助的な確認', () => {
       for (let i = 0; i < us.length; i++)
         for (let j = i + 1; j < us.length; j++) {
           const d = Math.hypot(us[i].x - us[j].x, us[i].y - us[j].y);
-          expect(d).toBeGreaterThan(1 - 1e-6);
+          const clearance = us[i].side === us[j].side ? sim.cfg.allyCollisionDistance : sim.cfg.unitDiameter;
+          expect(d).toBeGreaterThanOrEqual(clearance - 1e-6);
         }
     }
+  });
+
+  it('味方の戦闘範囲に入っても移動でき、0.6マスで止まる', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 2 } },
+        { id: 'back', type: 'spear', pos: { x: 5, y: 1 }, path: [{ x: 5, y: 3 }] },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 8 } }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 1 }));
+    const back = result.frames.at(-1)!.units.find((u) => u.id === 'P:back')!;
+    expect(back.y).toBeCloseTo(1.4, 6);
+    expect(back.engaged).toBe(false);
+  });
+
+  it('凸の向きに使う値は最初の経由点と実際の移動方向を表す', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 4, y: 1 }, path: [{ x: 4, y: 1 }, { x: 5, y: 1 }, { x: 5, y: 2 }] },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 8 } }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 2.1 }));
+    expect(result.frames[0].units[0].heading).toBeCloseTo(0, 6);
+    expect(result.frames.at(-1)!.units[0].heading).toBeCloseTo(Math.PI / 2, 6);
   });
 
   it('右の弓隊が交戦中の味方の円周に沿って進み、同じ槍隊に接敵する', () => {
@@ -134,7 +161,7 @@ describe('補助的な確認', () => {
         { id: 'spear', type: 'spear', pos: { x: 5.2, y: 2 + Math.sqrt(0.96) }, reaction: 'hold' },
       ]),
     };
-    const cfg = makeConfig({ sightRadius: 3, deployDepth: 8, timeLimit: 1 });
+    const cfg = makeConfig({ sightRadius: 3, allyCollisionDistance: 1, deployDepth: 8, timeLimit: 1 });
     const result = runBattle(setup, cfg);
     const firstMove = result.frames[1].units.find((u) => u.id === 'P:right')!;
     expect(firstMove.y).toBeGreaterThan(2);
