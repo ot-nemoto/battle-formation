@@ -167,13 +167,21 @@ describe('補助的な確認', () => {
     expect(result.frames[alignedIndex + 1].units.map((u) => u.strength)).toEqual([995, 995]);
   });
 
-  it('正面を向いている部隊は、相手が旋回中でも攻撃する', () => {
+  it('90度の旋回は1マスの移動と同じ時間を使い、旋回中の部隊は攻撃できない', () => {
     const setup: BattleSetup = {
       player: soloArmy([{ id: 'a', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 6, y: 3 }] }]),
       enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 6, y: 3 }, reaction: 'hold' }]),
     };
-    const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 0.05 }));
+    const cfg = makeConfig({ deployDepth: 7, timeLimit: 1.3 });
+    const result = runBattle(setup, cfg);
+    const turnSteps = Math.round(1 / (cfg.speed * cfg.dt));
     expect(result.frames[1].units.map((u) => u.strength)).toEqual([1000, 995]);
+    expect(Math.cos(result.frames[turnSteps - 1].units[1].heading)).toBeGreaterThan(-1);
+    expect(result.frames[turnSteps].time).toBeCloseTo(1 / cfg.speed, 6);
+    expect(Math.cos(result.frames[turnSteps].units[1].heading)).toBeCloseTo(-1, 6);
+    expect(result.frames[turnSteps].units[0].strength).toBe(1000);
+    expect(result.frames[turnSteps + 1].units[0].strength).toBe(995);
+    expect(makeConfig({ speed: cfg.speed / 2 }).combatTurnSpeed).toBeCloseTo(cfg.combatTurnSpeed / 2, 6);
   });
 
   it.each([[1.2, true], [1.19, false]])('味方の中心間が %s マスなら中央を通れるか %s', (width, passes) => {

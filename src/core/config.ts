@@ -39,12 +39,15 @@ export interface GameConfig {
   damageMode: DamageMode;
 }
 
+const DEFAULT_MOVE_SPEED = 0.8;
+const TURN_PER_TILE = Math.PI / 2;
+
 export const DEFAULT_CONFIG: Readonly<GameConfig> = Object.freeze({
   fieldSize: 10,
   unitStrength: 1000,
   unitsPerSide: 10,
-  speed: 0.8,
-  combatTurnSpeed: Math.PI,
+  speed: DEFAULT_MOVE_SPEED,
+  combatTurnSpeed: DEFAULT_MOVE_SPEED * TURN_PER_TILE,
   sightRadius: 1.5,
   unitDiameter: 1,
   allyCollisionDistance: 0.6,
@@ -58,7 +61,11 @@ export const DEFAULT_CONFIG: Readonly<GameConfig> = Object.freeze({
 });
 
 export function makeConfig(overrides: Partial<GameConfig> = {}): GameConfig {
-  return { ...DEFAULT_CONFIG, ...overrides };
+  return {
+    ...DEFAULT_CONFIG,
+    ...overrides,
+    combatTurnSpeed: overrides.combatTurnSpeed ?? (overrides.speed ?? DEFAULT_CONFIG.speed) * TURN_PER_TILE,
+  };
 }
 
 /** 浮動小数の比較用の許容誤差（ゲームルールの数値ではない） */
