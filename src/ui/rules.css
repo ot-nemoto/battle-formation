@@ -1,0 +1,146 @@
+.rules-page {
+  --rules-ink: #18334a;
+  --rules-line: #d4dfe5;
+  color: var(--rules-ink);
+  max-width: 1060px;
+  margin: 0 auto;
+  padding: 8px 0 24px;
+}
+
+.rules-header {
+  padding: 14px 0 20px;
+  border-bottom: 2px solid var(--rules-ink);
+  margin-bottom: 18px;
+}
+
+.rules-header h1 {
+  font-size: clamp(26px, 4vw, 38px);
+  margin: 10px 0 0;
+}
+
+.rules-header a,
+.game-rules-link {
+  color: #265683;
+  font-weight: 650;
+  text-underline-offset: 3px;
+}
+
+.game-rules-link {
+  display: inline-block;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.rules-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.rules-card {
+  background: #fff;
+  border: 1px solid var(--rules-line);
+  border-radius: 8px;
+  padding: clamp(14px, 2.5vw, 24px);
+}
+
+.rules-card h2 { font-size: 20px; }
+.rules-card h2 small {
+  margin-left: 8px;
+  color: #7e482d;
+  font-size: 13px;
+}
+.rules-card p { font-size: 13px; line-height: 1.65; }
+.rules-current { margin-top: 16px; }
+
+.rules-controls,
+.rules-angle-controls { display: grid; gap: 8px; align-content: start; }
+.rules-card input[type="range"] { accent-color: #286c69; margin: 0; width: 100%; }
+.rules-card label { font-size: 14px; font-weight: 650; }
+.rules-card output { margin-left: .35rem; font-variant-numeric: tabular-nums; }
+.rules-controls select { width: fit-content; }
+
+.rules-readouts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0;
+}
+.rules-readouts div { background: #edf4f3; padding: 8px; border-radius: 4px; }
+.rules-readouts dt { font-size: 12px; }
+.rules-readouts dd { font-weight: 700; margin: 3px 0 0; font-variant-numeric: tabular-nums; }
+
+.rules-motion-demos {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 94px;
+  gap: 12px;
+  margin: 12px 0;
+  font-size: 12px;
+}
+.rules-track,
+.rules-turn-track {
+  position: relative;
+  height: 44px;
+  margin-top: 4px;
+  border: 1px solid #becdd1;
+  border-radius: 4px;
+  background: #f4f8f8;
+}
+.rules-track::before {
+  content: '';
+  position: absolute;
+  inset: 50% 16px auto;
+  border-top: 1px dashed #93aeae;
+}
+.rules-token {
+  position: absolute;
+  display: block;
+  width: 26px;
+  height: 24px;
+  background: #2f6fd6;
+  clip-path: polygon(32% 0, 68% 0, 68% 34%, 100% 34%, 100% 100%, 0 100%, 0 34%, 32% 34%);
+}
+.rules-track .rules-token { left: 4px; top: 10px; transform: rotate(90deg); }
+.rules-turn-track .rules-token { left: calc(50% - 13px); top: 10px; }
+
+.rules-angle-layout {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  margin: 16px 0;
+}
+.rules-angle-diagram { display: grid; justify-items: center; gap: 4px; font-size: 11px; }
+.rules-angle-circle {
+  position: relative;
+  width: 116px;
+  height: 116px;
+  border: 1px solid #b9c9cc;
+  border-radius: 50%;
+  background: conic-gradient(#dceae6 0deg 45deg, #faeacb 45deg 135deg, #f2d8cf 135deg 225deg, #faeacb 225deg 315deg, #dceae6 315deg);
+}
+.rules-angle-circle > .rules-token { left: calc(50% - 13px); top: calc(50% - 12px); }
+.rules-angle-arm { position: absolute; inset: 0; border-radius: 50%; }
+.rules-attacker {
+  display: block;
+  position: absolute;
+  left: calc(50% - 5px);
+  top: 8px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #a83837;
+}
+.rules-angle-shortcuts { gap: 4px; }
+.rules-angle-shortcuts button { padding: 3px 7px; }
+#rule-angle-result { margin: 0; font-weight: 700; }
+
+.rules-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rules-table th,
+.rules-table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--rules-line); }
+.rules-table tr.is-current { background: #edf4f3; }
+.rules-current th { white-space: nowrap; }
+
+@media (max-width: 740px) {
+  .rules-grid { grid-template-columns: minmax(0, 1fr); }
+}

@@ -6,9 +6,15 @@ import type { BattleResult, Frame, Reaction, Side, UnitType, Vec } from '../core
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
 import { drawArrow, drawUnitRanges, drawField, drawUnit, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, View } from './render';
+import { showRules } from './rules';
 import { configFor, defaultPlan, loadPlan, savePlan, type PlayerPlan } from './state';
 
 const app = document.getElementById('app')!;
+const rulesPage = document.createElement('main');
+rulesPage.className = 'rules-page';
+rulesPage.hidden = true;
+app.after(rulesPage);
+const RULES_LINK = '<a class="game-rules-link" href="#/rules">仕様・動作の確認</a>';
 let plan: PlayerPlan = loadPlan();
 
 const REACTION_LABEL: Record<Reaction, string> = { advance: '進む', hold: '止まる', retreat: '引く' };
@@ -36,6 +42,7 @@ function showSetup(): void {
 
   app.innerHTML = `
     <h1>自動配置戦略ゲーム（試作）— 設定</h1>
+    ${RULES_LINK}
     <div class="layout">
       <div>
         <canvas id="field"></canvas>
@@ -336,6 +343,7 @@ function showBattle(): void {
 
   app.innerHTML = `
     <h1>自動配置戦略ゲーム（試作）— 戦闘</h1>
+    ${RULES_LINK}
     <div class="layout">
       <div><canvas id="field"></canvas><p class="hint">${fieldLegend(cfg)}</p></div>
       <div class="panel">
@@ -407,7 +415,7 @@ function showBattle(): void {
   }
 
   function tick(ts: number): void {
-    if (lastTs !== null && playing) {
+    if (!app.hidden && lastTs !== null && playing) {
       playT += ((ts - lastTs) / 1000) * NORMAL_PLAYBACK_RATE * speed;
       if (playT >= result.time) {
         playT = result.time;
@@ -415,7 +423,7 @@ function showBattle(): void {
       }
     }
     lastTs = ts;
-    render();
+    if (!app.hidden) render();
     raf = requestAnimationFrame(tick);
   }
 
@@ -448,3 +456,22 @@ function showBattle(): void {
 }
 
 showSetup();
+
+let stopRules: (() => void) | undefined;
+function showLocation(): void {
+  const rulesOpen = location.hash === '#/rules';
+  app.hidden = rulesOpen;
+  rulesPage.hidden = !rulesOpen;
+  if (rulesOpen) {
+    stopRules ??= showRules(rulesPage, configFor(plan), NORMAL_PLAYBACK_RATE);
+    rulesPage.querySelector('h1')?.focus();
+  } else if (stopRules) {
+    stopRules();
+    stopRules = undefined;
+    rulesPage.replaceChildren();
+    app.querySelector<HTMLElement>('.game-rules-link')?.focus();
+  }
+}
+
+window.addEventListener('hashchange', showLocation);
+showLocation();

@@ -1,0 +1,158 @@
+import { makeConfig, type GameConfig } from '../core/config';
+import './rules.css';
+
+const NUMBER = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 });
+const fmt = (value: number) => NUMBER.format(value);
+
+const ANGLE_RULES = [
+  { min: 0, max: 45, label: '正面', range: '0°〜45°', percent: 100 },
+  { min: 46, max: 134, label: '側面', range: '46°〜134°', percent: 115 },
+  { min: 135, max: 180, label: '背面', range: '135°〜180°', percent: 130 },
+] as const;
+
+export function showRules(root: HTMLElement, cfg: GameConfig, playbackRate: number): () => void {
+  root.innerHTML = `
+    <header class="rules-header">
+      <a href="#">← ゲームに戻る</a>
+      <h1 tabindex="-1">戦闘の仕様</h1>
+    </header>
+
+    <div class="rules-grid">
+      <section class="rules-card" aria-labelledby="motion-title">
+        <h2 id="motion-title">移動と旋回</h2>
+        <p>1マスの移動と90度の旋回を同時に再生します。</p>
+        <div class="rules-controls">
+          <label for="rule-speed">試す移動速度 <output id="rule-speed-value" for="rule-speed"></output></label>
+          <input id="rule-speed" type="range" min="0.2" max="2" step="0.05" value="${cfg.speed}">
+          <label for="rule-playback">再生倍率</label>
+          <select id="rule-playback">
+            <option value="0.5">×0.5</option><option value="1" selected>×1</option>
+            <option value="2">×2</option><option value="4">×4</option><option value="8">×8</option>
+          </select>
+        </div>
+        <dl class="rules-readouts">
+          <div><dt>旋回速度</dt><dd id="rule-turn-rate"></dd></div>
+          <div><dt>戦闘時間</dt><dd id="rule-battle-time"></dd></div>
+          <div><dt>再生時間</dt><dd id="rule-wall-time"></dd></div>
+        </dl>
+        <div class="rules-motion-demos" aria-hidden="true">
+          <div>移動（1マス） <div class="rules-track"><i id="rule-running-unit" class="rules-token"></i></div></div>
+          <div>旋回（90°） <div class="rules-turn-track"><i id="rule-turning-unit" class="rules-token"></i></div></div>
+        </div>
+        <div class="row">
+          <button class="primary" id="rule-play" type="button">再生</button>
+          <button id="rule-reset" type="button">既定値に戻す</button>
+        </div>
+      </section>
+
+      <section class="rules-card" aria-labelledby="angle-title">
+        <h2 id="angle-title">角度別ダメージ <small>試案</small></h2>
+        <p>守る部隊の正面を0°、真後ろを180°とします。実戦への適用を検討するための試算です。</p>
+        <div class="rules-angle-layout">
+          <div class="rules-angle-diagram" aria-hidden="true">
+            <span>正面 0°</span>
+            <div class="rules-angle-circle">
+              <i class="rules-token"></i>
+              <div class="rules-angle-arm"><i class="rules-attacker"></i></div>
+            </div>
+            <span>背面 180°</span>
+          </div>
+          <div class="rules-angle-controls">
+            <label for="rule-angle">敵の位置 <output id="rule-angle-value" for="rule-angle"></output></label>
+            <input id="rule-angle" type="range" min="0" max="180" step="1" value="0">
+            <div class="rules-angle-shortcuts row">
+              <button type="button" data-angle="0">正面</button>
+              <button type="button" data-angle="90">側面</button>
+              <button type="button" data-angle="180">背面</button>
+            </div>
+            <p id="rule-angle-result" aria-live="polite"></p>
+          </div>
+        </div>
+        <table class="rules-table">
+          <thead><tr><th scope="col">方向</th><th scope="col">角度</th><th scope="col">被ダメージ</th></tr></thead>
+          <tbody>${ANGLE_RULES.map(rule => `<tr data-band="${rule.min}"><th scope="row">${rule.label}</th><td>${rule.range}</td><td>${rule.percent}%</td></tr>`).join('')}</tbody>
+        </table>
+      </section>
+    </div>
+
+    <section class="rules-card rules-current" aria-labelledby="current-title">
+      <h2 id="current-title">現在のルール</h2>
+      <table class="rules-table">
+        <tbody>
+          <tr><th scope="row">移動と旋回</th><td>毎秒${cfg.speed}マス。接敵後は90度に${fmt((Math.PI / 2) / cfg.combatTurnSpeed)}秒。</td></tr>
+          <tr><th scope="row">索敵と接敵</th><td>敵を中心間${cfg.sightRadius}マスで索敵。中心間${cfg.unitDiameter}マスで接敵し、正面を向き終えてから攻撃する。</td></tr>
+          <tr><th scope="row">味方の間隔</th><td>戦闘中は中心間${cfg.allyCollisionDistance}マス。味方2部隊の間を直進するには、その中心間が${fmt(cfg.allyCollisionDistance * 2)}マス以上必要。</td></tr>
+          <tr><th scope="row">ダメージ</th><td>接敵した相手1部隊につき毎秒${cfg.baseDamagePerSec}が基準。兵種で有利なら${cfg.advantageMultiplier}倍、不利ならその逆数。「接敵中の全員へ」は各相手、「1部隊だけへ」は最初に接敵した相手に適用。角度の倍率は現在100%。</td></tr>
+          <tr><th scope="row">等倍再生</th><td>実時間1秒あたり、戦闘時間${fmt(playbackRate)}秒。</td></tr>
+        </tbody>
+      </table>
+    </section>`;
+
+  const speed = root.querySelector<HTMLInputElement>('#rule-speed')!;
+  const playback = root.querySelector<HTMLSelectElement>('#rule-playback')!;
+  const runningUnit = root.querySelector<HTMLElement>('#rule-running-unit')!;
+  const turningUnit = root.querySelector<HTMLElement>('#rule-turning-unit')!;
+  const angle = root.querySelector<HTMLInputElement>('#rule-angle')!;
+  const arm = root.querySelector<HTMLElement>('.rules-angle-arm')!;
+  let animations: Animation[] = [];
+
+  function stopDemo(): void {
+    for (const animation of animations) animation.cancel();
+    animations = [];
+  }
+
+  function readMotion() {
+    const trial = makeConfig({ speed: speed.valueAsNumber });
+    const moveTime = 1 / trial.speed;
+    const turnTime = (Math.PI / 2) / trial.combatTurnSpeed;
+    return { trial, moveTime, turnTime, rate: playbackRate * Number(playback.value) };
+  }
+
+  function updateMotion(): void {
+    stopDemo();
+    const { trial, moveTime, turnTime, rate } = readMotion();
+    root.querySelector('#rule-speed-value')!.textContent = `${fmt(trial.speed)} マス/秒`;
+    root.querySelector('#rule-turn-rate')!.textContent = `${fmt(trial.combatTurnSpeed * 180 / Math.PI)}°/秒`;
+    root.querySelector('#rule-battle-time')!.textContent = `${fmt(moveTime)} 秒`;
+    root.querySelector('#rule-wall-time')!.textContent = `${fmt(Math.max(moveTime, turnTime) / rate)} 秒`;
+  }
+
+  function updateAngle(): void {
+    const degrees = angle.valueAsNumber;
+    const rule = ANGLE_RULES.find(({ min, max }) => degrees >= min && degrees <= max)!;
+    arm.style.transform = `rotate(${degrees}deg)`;
+    root.querySelector('#rule-angle-value')!.textContent = `${degrees}°`;
+    root.querySelector('#rule-angle-result')!.textContent =
+      `${rule.label} ${rule.percent}% · 基本${cfg.baseDamagePerSec}/秒 → ${fmt(cfg.baseDamagePerSec * rule.percent / 100)}/秒`;
+    for (const row of root.querySelectorAll<HTMLElement>('[data-band]')) {
+      row.classList.toggle('is-current', Number(row.dataset.band) === rule.min);
+    }
+  }
+
+  speed.addEventListener('input', updateMotion);
+  playback.addEventListener('change', updateMotion);
+  root.querySelector('#rule-play')!.addEventListener('click', () => {
+    stopDemo();
+    const { moveTime, turnTime, rate } = readMotion();
+    animations = [
+      runningUnit.animate([{ left: '4px' }, { left: 'calc(100% - 30px)' }], { duration: moveTime * 1000 / rate, fill: 'forwards' }),
+      turningUnit.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(90deg)' }], { duration: turnTime * 1000 / rate, fill: 'forwards' }),
+    ];
+  });
+  root.querySelector('#rule-reset')!.addEventListener('click', () => {
+    speed.value = String(cfg.speed);
+    playback.value = '1';
+    updateMotion();
+  });
+  angle.addEventListener('input', updateAngle);
+  for (const button of root.querySelectorAll<HTMLButtonElement>('[data-angle]')) {
+    button.addEventListener('click', () => {
+      angle.value = button.dataset.angle!;
+      updateAngle();
+    });
+  }
+
+  updateMotion();
+  updateAngle();
+  return stopDemo;
+}
