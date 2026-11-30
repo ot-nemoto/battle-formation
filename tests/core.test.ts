@@ -185,6 +185,9 @@ describe('段階1：戦闘コア', () => {
     expect(result.events).toContainEqual(expect.objectContaining({
       kind: 'reactStart', time: 2, unit: 'P:march', target: 'E:front', source: 'ripple',
     }));
+    const expired = runBattle(setup, { ...cfg, battleAlertDuration: 0.5 });
+    expect(expired.frames[1].units.find((unit) => unit.id === 'P:march')).toMatchObject({ alerted: false });
+    expect(expired.events.some((event) => event.kind === 'reactStart' && event.unit === 'P:march')).toBe(false);
   });
 
   it('狼煙が届く前に交戦相手が撃破された場合は危機を表示しない', () => {
@@ -202,6 +205,14 @@ describe('段階1：戦闘コア', () => {
     expect(result.events).toContainEqual({ kind: 'destroyed', unit: 'E:front', time: 0.05 });
     expect(result.frames.some((frame) => frame.units.some((u) => u.id === 'P:support' && u.alerted))).toBe(false);
     expect(result.events.some((e) => e.kind === 'reactStart' && e.unit === 'P:support')).toBe(false);
+
+    // 最初に届くのが撃破より早ければ、同じステップでも感知の印は残る。
+    setup.player.units[1].pos.x = 3.3;
+    const reached = runBattle(setup, makeConfig({ deployDepth: 5, unitStrength: 64, timeLimit: 0.8 }));
+    const firstAlert = reached.frames.find((frame) => frame.units.some((u) => u.id === 'P:support' && u.alerted));
+    expect(firstAlert?.time).toBeCloseTo(0.45, 6);
+    expect(reached.events).toContainEqual({ kind: 'destroyed', unit: 'E:front', time: 0.45 });
+    expect(reached.events.some((e) => e.kind === 'reactStart' && e.unit === 'P:support')).toBe(false);
   });
 
   it('索敵範囲から外れた敵も狼煙を頼りに追い続ける', () => {

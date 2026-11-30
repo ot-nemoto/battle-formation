@@ -44,6 +44,7 @@ interface UnitState {
   heading: number;
   strength: number;
   alive: boolean;
+  destroyedAt?: number;
   alertUntil: number;
   warnings: Map<UnitState, number>;
   path: Vec[];
@@ -198,6 +199,7 @@ export class Simulation {
       if (u.strength <= EPS) {
         u.strength = 0;
         u.alive = false;
+        u.destroyedAt = t + dt;
         this.events.push({ time: t + dt, kind: 'destroyed', unit: u.id });
       }
     }
@@ -544,7 +546,7 @@ export class Simulation {
     unit.pos = add(unit.pos, delta);
   }
 
-  private rippleReachedUnit(unit: UnitState, signal: RippleSignal, from: number, to: number): boolean {
+  private rippleArrivalTime(unit: UnitState, signal: RippleSignal, from: number, to: number): number | undefined {
     const spread = this.cfg.battleRippleSpeed;
     let time = from;
     for (const { start, delta, distance } of this.stepMovement.get(unit) ?? []) {
@@ -558,14 +560,24 @@ export class Simulation {
       const linear = 2 * (offset.x * velocity.x + offset.y * velocity.y - radius * spread);
       const constant = offset.x ** 2 + offset.y ** 2 - radius ** 2;
       const gap = (elapsed: number) => (quadratic * elapsed + linear) * elapsed + constant;
-      if (constant <= 0 || gap(interval) <= 0) return true;
-      const closest = -linear / (2 * quadratic);
-      if (quadratic > 0 && closest > 0 && closest < interval && gap(closest) <= 0) return true;
+      if (constant <= 0) return time;
+      const closest = quadratic > 0 ? Math.min(interval, Math.max(0, -linear / (2 * quadratic))) : interval;
+      if (gap(closest) <= 0) {
+        // この区間で最初に波紋に入る時刻を絞る。
+        let lower = 0;
+        let upper = closest;
+        for (let i = 0; i < 48 && upper - lower > EPS; i++) {
+          const middle = (lower + upper) / 2;
+          if (gap(middle) <= 0) upper = middle;
+          else lower = middle;
+        }
+        return time + upper;
+      }
       time += duration;
-      if (time >= to) return false;
+      if (time >= to) return undefined;
     }
-    // 移動を終えた部隊には、判定時刻までに広がった波紋が届くかを調べる。
-    return dist(unit.pos, signal.center) <= (to - signal.startedAt) * spread + EPS;
+    const arrival = signal.startedAt + (dist(unit.pos, signal.center) - EPS) / spread;
+    return arrival <= to ? Math.max(time, arrival) : undefined;
   }
 
   private remaining(): Record<Side, number> {
@@ -584,14 +596,17 @@ export class Simulation {
       if (previous && previous.time >= expiresAt - EPS) return false;
       const sampleTime = Math.min(time, expiresAt);
       const radius = Math.min(maxRadius, (sampleTime - signal.startedAt) * speed);
+      const startTime = previous?.time ?? time;
       for (const unit of units) {
         if (signal.notified.has(unit)) continue;
         const enemy = signal.enemies[unit.side];
-        if (!enemy.alive || !this.rippleReachedUnit(unit, signal, previous?.time ?? time, sampleTime)) continue;
+        if (enemy.destroyedAt !== undefined && enemy.destroyedAt <= startTime + EPS) continue;
+        const arrival = this.rippleArrivalTime(unit, signal, startTime, sampleTime);
+        if (arrival === undefined || (enemy.destroyedAt !== undefined && enemy.destroyedAt <= arrival + EPS)) continue;
         signal.notified.add(unit);
-        const until = sampleTime + duration;
+        const until = arrival + duration;
         unit.alertUntil = Math.max(unit.alertUntil, until);
-        unit.warnings.set(enemy, Math.max(unit.warnings.get(enemy) ?? 0, until));
+        if (enemy.alive) unit.warnings.set(enemy, Math.max(unit.warnings.get(enemy) ?? 0, until));
       }
       frames.push({ center: signal.center, radius });
       return true;
