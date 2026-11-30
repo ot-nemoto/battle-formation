@@ -81,7 +81,7 @@ export function showRules(root: HTMLElement, cfg: GameConfig, playbackRate: numb
         <tbody>
           <tr><th scope="row">移動と旋回</th><td>毎秒${cfg.speed}マス。接敵後は90度に${fmt((Math.PI / 2) / cfg.combatTurnSpeed)}秒。</td></tr>
           <tr><th scope="row">索敵と接敵</th><td>敵を中心間${cfg.sightRadius}マスで索敵。中心間${cfg.unitDiameter}マスで接敵。接敵中の敵のうち最初に接敵した相手に旋回し、向き終えてから攻撃する。同時なら部隊の処理順で決める。</td></tr>
-          <tr><th scope="row">狼煙</th><td>接敵地点から毎秒${cfg.battleRippleSpeed}マスで広がる。最大半径は対戦設定で${cfg.battleRippleRadius}マス。届いた部隊は${cfg.battleAlertDuration}秒間、危機を感知する。</td></tr>
+          <tr><th scope="row">狼煙</th><td>接敵地点から毎秒${cfg.battleRippleSpeed}マスで広がる。最大半径は対戦設定で${cfg.battleRippleRadius}マス。届いた部隊は${cfg.battleAlertDuration}秒間、交戦中の敵を感知する。進む部隊は敵を追って援護し、止まる部隊はその場を守り、引く部隊は敵から離れる。未完了の進軍矢印がある間は、狼煙より矢印を優先する。</td></tr>
           <tr><th scope="row">味方の間隔</th><td>戦闘中は中心間${cfg.allyCollisionDistance}マス。味方2部隊の間を直進するには、その中心間が${fmt(cfg.allyCollisionDistance * 2)}マス以上必要。</td></tr>
           <tr><th scope="row">ダメージ</th><td>接敵した相手1部隊につき毎秒${cfg.baseDamagePerSec}が基準。兵種で有利なら${cfg.advantageMultiplier}倍、不利ならその逆数。旋回完了後、「接敵中の全員へ」では接敵中の各相手にダメージを与える。「1部隊だけへ」では旋回先の相手に与える。角度の倍率は現在100%。</td></tr>
           <tr><th scope="row">等倍再生</th><td>実時間1秒あたり、戦闘時間${fmt(playbackRate)}秒。</td></tr>

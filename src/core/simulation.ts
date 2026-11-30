@@ -32,7 +32,7 @@ export function matchupMultiplier(attacker: UnitType, defender: UnitType, cfg: G
 export type BattleEvent =
   | { time: number; kind: 'contact'; a: string; b: string }
   | { time: number; kind: 'destroyed'; unit: string }
-  | { time: number; kind: 'reactStart'; unit: string; target: string; reaction: Reaction }
+  | { time: number; kind: 'reactStart'; unit: string; target: string; reaction: Reaction; source?: 'ripple' }
   | { time: number; kind: 'reactEnd'; unit: string; target: string; why: 'destroyed' | 'lost' }
   | { time: number; kind: 'goal'; unit: string };
 
@@ -45,17 +45,20 @@ interface UnitState {
   strength: number;
   alive: boolean;
   alertUntil: number;
+  warnings: Map<UnitState, number>;
   path: Vec[];
   /** 次に向かう矢印の点の番号（path.length なら矢印を消化済み＝待機） */
   pathIdx: number;
   reaction: Reaction;
   target: UnitState | null;
+  targetFromRipple: boolean;
   detour: { blocker: UnitState; direction: 1 | -1 } | null;
 }
 
 interface RippleSignal {
   center: Vec;
   startedAt: number;
+  enemies: Record<Side, UnitState>;
   notified: Set<UnitState>;
 }
 
@@ -115,10 +118,12 @@ export class Simulation {
         strength: this.cfg.unitStrength,
         alive: true,
         alertUntil: 0,
+        warnings: new Map(),
         path: unit.path.map((point) => ({ ...point })),
         pathIdx: 0,
         reaction: unit.reaction,
         target: null,
+        targetFromRipple: false,
         detour: null,
       });
     }
@@ -156,7 +161,12 @@ export class Simulation {
           this.contactStart.set(key, this.steps);
           this.events.push({ time: t, kind: 'contact', a: u.id, b: e.id });
           if (cfg.battleRippleRadius > EPS && cfg.battleRippleSpeed > EPS) {
-            this.ripples.push({ center: scale(add(u.pos, e.pos), 0.5), startedAt: t, notified: new Set() });
+            this.ripples.push({
+              center: scale(add(u.pos, e.pos), 0.5),
+              startedAt: t,
+              enemies: { player: e, enemy: u },
+              notified: new Set(),
+            });
           }
         }
       }
@@ -259,27 +269,56 @@ export class Simulation {
 
   private updateReaction(u: UnitState, t: number): void {
     const sight = this.cfg.sightRadius + EPS;
-    if (u.target) {
-      const target = u.target;
-      const why = !target.alive ? 'destroyed' : dist(u.pos, target.pos) > sight ? 'lost' : null;
-      if (why === null) return;
-      this.events.push({ time: t, kind: 'reactEnd', unit: u.id, target: target.id, why });
-      u.target = null;
-      u.detour = null;
+    const previous = u.target;
+    if (previous?.alive && dist(u.pos, previous.pos) <= sight) {
+      u.targetFromRipple = false;
+      return;
     }
 
     // 同距離なら処理順が先の敵を選ぶ
+    let target: UnitState | null = null;
     let bestDistance = Infinity;
     for (const enemy of this.units) {
       if (!enemy.alive || enemy.side === u.side) continue;
       const distance = dist(u.pos, enemy.pos);
       if (distance <= sight && distance < bestDistance) {
-        u.target = enemy;
+        target = enemy;
         bestDistance = distance;
       }
     }
-    if (u.target) {
-      this.events.push({ time: t, kind: 'reactStart', unit: u.id, target: u.target.id, reaction: u.reaction });
+
+    let fromRipple = false;
+    if (!target && u.warnings.size > 0 && !this.nextPathPoint(u)) {
+      // 援護に向かった部隊は直接索敵できる距離まで追う。
+      if (u.targetFromRipple && previous?.alive &&
+          (u.reaction === 'advance' || (u.warnings.get(previous) ?? 0) > t + EPS)) {
+        target = previous;
+      } else {
+        for (const [enemy, until] of u.warnings) {
+          if (!enemy.alive || until <= t + EPS) continue;
+          const distance = dist(u.pos, enemy.pos);
+          if (distance < bestDistance) {
+            target = enemy;
+            bestDistance = distance;
+          }
+        }
+      }
+      fromRipple = target !== null;
+    }
+
+    if (target === previous) return;
+    if (previous) {
+      const why = previous.alive ? 'lost' : 'destroyed';
+      this.events.push({ time: t, kind: 'reactEnd', unit: u.id, target: previous.id, why });
+    }
+    u.target = target;
+    u.targetFromRipple = fromRipple;
+    u.detour = null;
+    if (target) {
+      this.events.push({
+        time: t, kind: 'reactStart', unit: u.id, target: target.id, reaction: u.reaction,
+        ...(fromRipple && { source: 'ripple' }),
+      });
     }
   }
 
@@ -512,7 +551,10 @@ export class Simulation {
         const pos = prior ? add(prior, scale(sub(unit.pos, prior), fraction)) : unit.pos;
         if (dist(pos, signal.center) > radius + EPS) continue;
         signal.notified.add(unit);
-        unit.alertUntil = Math.max(unit.alertUntil, sampleTime + duration);
+        const until = sampleTime + duration;
+        unit.alertUntil = Math.max(unit.alertUntil, until);
+        const enemy = signal.enemies[unit.side];
+        if (enemy.alive) unit.warnings.set(enemy, Math.max(unit.warnings.get(enemy) ?? 0, until));
       }
       frames.push({ center: signal.center, radius });
       return true;

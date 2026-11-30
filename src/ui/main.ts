@@ -276,7 +276,7 @@ function showSetup(): void {
           <input type="range" id="ripple-radius" min="0" max="${cfg.fieldSize}" step="0.1" value="${configFor(plan).battleRippleRadius}">
           <output id="ripple-radius-value" for="ripple-radius">${configFor(plan).battleRippleRadius} マス</output>
         </div>
-        <p class="small">0マスで狼煙を無効にします。</p>
+        <p class="small">狼煙が届くと部隊ごとの指示に従います。未完了の進軍矢印を優先します。0マスで狼煙を無効にします。</p>
       </section>
       <section>
         <button id="start" class="primary">戦闘開始</button>

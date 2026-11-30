@@ -102,13 +102,64 @@ describe('段階1：戦闘コア', () => {
     // 波紋は0.625秒で止まり、この部隊はその後で半径内に入る。
     expect(result.frames[13].units.find((u) => u.id === 'P:outside')!.x).toBeCloseTo(7.495, 6);
     expect(firstAlert('P:outside')).toBeUndefined();
-    expect(result.events.some((e) => e.kind === 'reactStart' && e.unit === 'P:near')).toBe(false);
+    expect(result.events).toContainEqual(expect.objectContaining({
+      kind: 'reactStart', unit: 'P:near', target: 'E:contact', reaction: 'hold', source: 'ripple',
+    }));
     expect(result.frames[13].ripples[0].radius).toBe(2.5);
     expect(result.frames[14].ripples).toEqual([]);
     expect(result.frames.at(-1)!.units.every((u) => !u.alerted)).toBe(true);
 
     const disabled = runBattle(setup, { ...cfg, battleRippleRadius: 0 });
     expect(disabled.frames.every((frame) => !frame.ripples.length && frame.units.every((u) => !u.alerted))).toBe(true);
+    expect(disabled.events.some((e) => e.kind === 'reactStart' && e.unit === 'P:near')).toBe(false);
+  });
+
+  it('狼煙だけを受けた部隊は指示に従い、進む部隊は表示が消えても追って攻撃する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 4 }, reaction: 'hold' },
+        { id: 'support', type: 'archer', pos: { x: 1.5, y: 4 }, reaction: 'advance' },
+      ]),
+      enemy: soloArmy([{ id: 'front', type: 'spear', pos: { x: 5, y: 5 }, reaction: 'hold' }]),
+    };
+    const cfg = makeConfig({ deployDepth: 5, battleRippleRadius: 4, timeLimit: 5.5 });
+    for (const reaction of ['advance', 'hold', 'retreat'] as const) {
+      setup.player.units[1].reaction = reaction;
+      const result = runBattle(setup, cfg);
+      const support = result.frames.at(-1)!.units.find((u) => u.id === 'P:support')!;
+      const enemy = result.frames.at(-1)!.units.find((u) => u.id === 'E:front')!;
+      expect(result.events).toContainEqual(expect.objectContaining({
+        kind: 'reactStart', unit: 'P:support', target: 'E:front', reaction, source: 'ripple',
+      }));
+      if (reaction === 'advance') {
+        expect(result.events).toContainEqual(expect.objectContaining({
+          kind: 'contact', a: 'P:support', b: 'E:front', time: expect.any(Number),
+        }));
+        expect(enemy.strength).toBeLessThan(cfg.unitStrength - cfg.baseDamagePerSec * cfg.timeLimit);
+      } else if (reaction === 'hold') {
+        expect(support).toMatchObject({ x: 1.5, y: 4 });
+      } else {
+        expect(support.x).toBeLessThan(1);
+        expect(support.y).toBeLessThan(4);
+      }
+    }
+  });
+
+  it('未完了の進軍矢印は狼煙に優先し、経路完了後にまだ有効なら反応する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 4 }, reaction: 'hold' },
+        { id: 'march', type: 'archer', pos: { x: 3, y: 4 }, path: [{ x: 3, y: 3 }], reaction: 'hold' },
+      ]),
+      enemy: soloArmy([{ id: 'front', type: 'spear', pos: { x: 5, y: 5 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 5, timeLimit: 3 }));
+    const firstAlert = result.frames.find((frame) => frame.units.some((u) => u.id === 'P:march' && u.alerted));
+    expect(firstAlert?.time).toBeLessThan(1.25);
+    expect(result.events.filter((e) => e.kind === 'reactStart' && e.unit === 'P:march')).toEqual([
+      { time: 1.25, kind: 'reactStart', unit: 'P:march', target: 'E:front', reaction: 'hold', source: 'ripple' },
+    ]);
+    expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:march')).toMatchObject({ x: 3, y: 3 });
   });
 
   it('決定性：同じ入力で 2 回実行すると完全一致する', () => {
