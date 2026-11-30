@@ -5,7 +5,7 @@ import { runBattle, type BattleEvent } from '../core/simulation';
 import type { BattleResult, Frame, Reaction, Side, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
-import { drawArrow, drawCombatRange, drawField, drawUnit, ORDER_COLORS, LEGEND_HTML, setupCanvas, TYPE_NAME, View } from './render';
+import { drawArrow, drawUnitRanges, drawField, drawUnit, ORDER_COLORS, LEGEND_HTML, setupCanvas, TYPE_NAME, View } from './render';
 import { configFor, defaultPlan, loadPlan, savePlan, type PlayerPlan } from './state';
 
 const app = document.getElementById('app')!;
@@ -61,7 +61,7 @@ function showSetup(): void {
 
   function draw(): void {
     drawField(ctx, view, ['player']);
-    for (const u of plan.army.units) drawCombatRange(ctx, view, u.pos);
+    for (const u of plan.army.units) drawUnitRanges(ctx, view, u.pos);
     for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id));
     if (drag?.kind === 'draw' && mode.kind === 'draw') {
       const { unitId } = mode;
@@ -378,7 +378,7 @@ function showBattle(): void {
     drawField(ctx, view, ['player', 'enemy']);
     // 自軍の矢印のみ表示
     for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id) + '99');
-    for (const u of f.units) drawCombatRange(ctx, view, u, u.engaged);
+    for (const u of f.units) drawUnitRanges(ctx, view, u, u.engaged);
     for (const u of f.units) drawUnit(ctx, view, u, u.heading, u.side, u.type, u.strength);
 
     clock.textContent = `経過 ${f.time.toFixed(2)} 秒 ／ 制限 ${cfg.timeLimit} 秒`;
