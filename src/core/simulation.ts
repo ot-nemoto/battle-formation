@@ -154,7 +154,7 @@ export class Simulation {
     const damage = new Map<UnitState, number>();
     for (const [u, es] of engaged) {
       if (es.length === 0) continue;
-      const targets = cfg.damageMode === 'all' ? es : [this.pickSingleTarget(u, es)];
+      const targets = cfg.damageMode === 'all' ? es : [this.pickCombatTarget(u, es)];
       for (const e of targets) {
         const d = cfg.baseDamagePerSec * matchupMultiplier(u.type, e.type, cfg) * dt;
         damage.set(e, (damage.get(e) ?? 0) + d);
@@ -209,8 +209,8 @@ export class Simulation {
     }
   }
 
-  /** 「1 部隊だけ攻撃」方式の相手：最も早く接敵した敵、同時なら処理順が先の敵 */
-  private pickSingleTarget(u: UnitState, es: UnitState[]): UnitState {
+  /** 単一攻撃の対象・交戦時の向き：最も早く接敵した敵、同時なら処理順が先の敵 */
+  private pickCombatTarget(u: UnitState, es: UnitState[]): UnitState {
     let best = es[0];
     let bestStart = this.contactStartOf(u, best);
     for (const e of es.slice(1)) {
@@ -446,16 +446,22 @@ export class Simulation {
       time: this.time,
       units: this.units
         .filter((u) => u.alive)
-        .map((u) => ({
-          id: u.id,
-          side: u.side,
-          type: u.type,
-          x: u.pos.x,
-          y: u.pos.y,
-          heading: u.heading,
-          strength: u.strength,
-          engaged: this.engagedEnemies(u).length > 0,
-        })),
+        .map((u) => {
+          const enemies = this.engagedEnemies(u);
+          const target = enemies.length ? this.pickCombatTarget(u, enemies) : undefined;
+          const direction = target && sub(target.pos, u.pos);
+          const heading = direction && len(direction) > EPS ? Math.atan2(direction.y, direction.x) : u.heading;
+          return {
+            id: u.id,
+            side: u.side,
+            type: u.type,
+            x: u.pos.x,
+            y: u.pos.y,
+            heading,
+            strength: u.strength,
+            engaged: !!target,
+          };
+        }),
     });
   }
 
