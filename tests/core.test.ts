@@ -109,28 +109,97 @@ describe('補助的な確認', () => {
     }
   });
 
-  it('グループは形を保ったまま平行移動する', () => {
+  it('部隊が個別に索敵し、隣の部隊が交戦中でも自分の目標に向かう', () => {
     const setup: BattleSetup = {
-      player: {
-        units: [
-          { id: 'a', type: 'spear', pos: { x: 3, y: 1 } },
-          { id: 'b', type: 'spear', pos: { x: 5, y: 2 } },
-          { id: 'c', type: 'spear', pos: { x: 7, y: 1 } },
-        ],
-        groups: [{ id: 'g', unitIds: ['a', 'b', 'c'], path: [{ x: 5, y: 3 }, { x: 8, y: 3 }], reaction: 'advance' }],
-      },
-      enemy: soloArmy([{ id: 'z', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 3, y: 3 } },
+        { id: 'b', type: 'spear', pos: { x: 6, y: 2 } },
+      ]),
+      enemy: soloArmy([
+        { id: 'x', type: 'spear', pos: { x: 3, y: 4 }, reaction: 'hold' },
+        { id: 'y', type: 'spear', pos: { x: 6, y: 4 }, reaction: 'hold' },
+      ]),
     };
-    const sim = new Simulation(setup, makeConfig({ timeLimit: 10 }));
-    const r = sim.run();
-    expect(r.reason).toBe('timeout');
-    const last = r.frames.at(-1)!.units.filter((u) => u.side === 'player');
-    // 基準点（重心 (5, 4/3)）が (8,3) に着いたので、全体が (+3, +5/3) 平行移動している
-    const pos = Object.fromEntries(last.map((u) => [u.id, [u.x, u.y]]));
-    expect(pos['P:a'][0]).toBeCloseTo(6, 6);
-    expect(pos['P:a'][1]).toBeCloseTo(1 + 5 / 3, 6);
-    expect(pos['P:b'][0]).toBeCloseTo(8, 6);
-    expect(pos['P:c'][0]).toBeCloseTo(10, 6);
+    const result = runBattle(setup, makeConfig({ deployDepth: 6, timeLimit: 2 }));
+    expect(result.events).toContainEqual({ kind: 'contact', time: 0, a: 'P:a', b: 'E:x' });
+    expect(result.events).toContainEqual({ kind: 'contact', time: 1, a: 'P:b', b: 'E:y' });
+  });
+
+  it('経由点で敵を発見して後退したら次の経由点へ向かう', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 4 }, { x: 5, y: 0 }], reaction: 'retreat' },
+      ]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5, y: 7 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 3 }));
+    expect(result.events.filter((event) => event.kind === 'reactStart' && event.unit === 'P:a')).toHaveLength(1);
+    expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:a')!.y).toBeCloseTo(2, 6);
+  });
+
+  it('直線ルートに経由点を追加しても本陣への到達時間は変わらない', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([{ id: 'a', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 10 }] }]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+    };
+    const direct = runBattle(setup);
+    setup.player.units[0].path.unshift(...Array.from({ length: 18 }, (_, i) => ({ x: 5, y: 3 + (i + 1) * 0.325 })));
+    const withWaypoints = runBattle(setup);
+    expect(withWaypoints.reason).toBe('goal');
+    expect(withWaypoints.time).toBe(direct.time);
+  });
+
+  it('同じステップに続きの経路があっても本陣到達を記録する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 5, y: 2.99 }, path: [{ x: 5, y: 9.005 }, { x: 5, y: 8 }] },
+      ]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 10 }));
+    expect(result.reason).toBe('goal');
+    expect(result.winner).toBe('player');
+  });
+
+  it('折り返す前の経由点から見えた敵にも反応する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 4.031 }, { x: 5, y: 0 }], reaction: 'retreat' },
+      ]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 5, y: 7.03 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 3 }));
+    expect(result.events).toContainEqual(expect.objectContaining({ kind: 'reactStart', unit: 'P:a', target: 'E:b' }));
+  });
+
+  it('先行部隊が経由点を越えたら後続部隊も残りの移動量を使う', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 3.02 }, { x: 5, y: 10 }] },
+        { id: 'back', type: 'spear', pos: { x: 5, y: 2 }, path: [{ x: 5, y: 10 }] },
+      ]),
+      enemy: soloArmy([{ id: 'b', type: 'spear', pos: { x: 0, y: 10 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ timeLimit: 0.05 }));
+    const last = result.frames.at(-1)!.units;
+    expect(last.find((u) => u.id === 'P:front')!.y).toBeCloseTo(3.05, 6);
+    expect(last.find((u) => u.id === 'P:back')!.y).toBeCloseTo(2.05, 6);
+  });
+
+  it('部隊がそれぞれの経由点と索敵時の反応に従う', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'a', type: 'spear', pos: { x: 3, y: 1 }, path: [{ x: 3, y: 2 }, { x: 4, y: 2 }] },
+        { id: 'b', type: 'spear', pos: { x: 7, y: 3 }, path: [{ x: 7, y: 5 }], reaction: 'hold' },
+      ]),
+      enemy: soloArmy([{ id: 'z', type: 'spear', pos: { x: 7, y: 5 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 5, timeLimit: 3 }));
+    const last = result.frames.at(-1)!.units;
+    const a = last.find((u) => u.id === 'P:a')!;
+    expect(a.x).toBeCloseTo(4, 6);
+    expect(a.y).toBeCloseTo(2, 6);
+    expect(last.find((u) => u.id === 'P:b')).toMatchObject({ x: 7, y: 3 });
   });
 });
 
@@ -140,19 +209,17 @@ function tenVsTen(): BattleSetup {
     const y0 = side === 'p' ? 1 : 9;
     const y1 = side === 'p' ? 2.5 : 7.5;
     const goalY = side === 'p' ? 10 : 0;
-    const units = types.map((type, i) => ({
-      id: `${side}${i}`,
-      type,
-      pos: { x: 1 + (i % 5) * 2, y: i < 5 ? y1 : y0 },
+    return soloArmy(types.map((type, i) => {
+      const column = i % 5;
+      const x = 1 + column * 2;
+      return {
+        id: `${side}${i}`,
+        type,
+        pos: { x, y: i < 5 ? y1 : y0 },
+        path: [{ x, y: goalY }],
+        reaction: column < 2 ? 'advance' : column === 2 ? 'hold' : 'retreat',
+      };
     }));
-    return {
-      units,
-      groups: [
-        { id: 'left', unitIds: units.filter((_, i) => i % 5 < 2).map((u) => u.id), path: [{ x: 2, y: goalY }], reaction: 'advance' as const },
-        { id: 'mid', unitIds: units.filter((_, i) => i % 5 === 2).map((u) => u.id), path: [{ x: 5, y: goalY }], reaction: 'hold' as const },
-        { id: 'right', unitIds: units.filter((_, i) => i % 5 > 2).map((u) => u.id), path: [{ x: 8, y: goalY }], reaction: 'retreat' as const },
-      ],
-    };
   };
   return { player: mk('p'), enemy: mk('e') };
 }

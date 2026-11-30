@@ -1,5 +1,5 @@
-import { makeConfig, type DamageMode, type GameConfig } from '../core/config';
-import type { ArmySetup, GroupSetup, Reaction, UnitType, Vec } from '../core/types';
+import { DEFAULT_CONFIG, makeConfig, type DamageMode, type GameConfig } from '../core/config';
+import type { ArmySetup, Reaction, UnitSetup, UnitType, Vec } from '../core/types';
 import { PRESETS } from '../data/presets';
 
 /** プレイヤーの編制・配置・指示と、対戦設定 */
@@ -9,36 +9,77 @@ export interface PlayerPlan {
   damageMode: DamageMode;
 }
 
-const STORAGE_KEY = 'battle-formation:plan:v1';
+interface LegacyPlan {
+  army: {
+    units: Omit<UnitSetup, 'path' | 'reaction'>[];
+    groups: { unitIds: string[]; path: Vec[]; reaction: Reaction }[];
+  };
+  presetId: string;
+  damageMode: DamageMode;
+}
+
+const STORAGE_KEY = 'battle-formation:plan:v2';
+const LEGACY_STORAGE_KEY = 'battle-formation:plan:v1';
 
 export function configFor(plan: PlayerPlan): GameConfig {
   return makeConfig({ damageMode: plan.damageMode });
 }
 
-/** 初期状態：槍4・騎馬3・弓3 を 2 列に並べ、全部隊が単独グループ（矢印なし・反応「進む」） */
+/** 初期状態：槍4・騎馬3・弓3 を2列に並べる（矢印なし・反応「進む」） */
 export function defaultPlan(): PlayerPlan {
   const types: UnitType[] = ['spear', 'spear', 'spear', 'spear', 'cavalry', 'cavalry', 'cavalry', 'archer', 'archer', 'archer'];
-  const units = types.map((type, i) => ({
+  const units: UnitSetup[] = types.map((type, i) => ({
     id: `u${i + 1}`,
     type,
     pos: i < 5 ? { x: 1 + i * 2, y: 2.5 } : { x: 1 + (i - 5) * 2, y: 1 },
+    path: [],
+    reaction: 'advance',
   }));
-  return {
-    army: {
-      units,
-      groups: units.map((u, i) => ({ id: `g${i + 1}`, unitIds: [u.id], path: [], reaction: 'advance' as Reaction })),
-    },
-    presetId: PRESETS[0].id,
-    damageMode: 'all',
-  };
+  return { army: { units }, presetId: PRESETS[0].id, damageMode: 'all' };
+}
+
+function migratePlan(plan: LegacyPlan): PlayerPlan {
+  const orders = new Map<string, Pick<UnitSetup, 'path' | 'reaction'>>();
+  const clamp = (value: number) => Math.min(Math.max(value, 0), DEFAULT_CONFIG.fieldSize);
+  for (const group of plan.army.groups) {
+    const members = plan.army.units.filter((unit) => group.unitIds.includes(unit.id));
+    if (members.length === 0) continue;
+    const center = members.reduce(
+      (sum, unit) => ({ x: sum.x + unit.pos.x / members.length, y: sum.y + unit.pos.y / members.length }),
+      { x: 0, y: 0 },
+    );
+    for (const unit of members) {
+      orders.set(unit.id, {
+        reaction: group.reaction,
+        path: group.path.map((point) => ({
+          x: clamp(point.x + (unit.pos.x - center.x)),
+          y: clamp(point.y + (unit.pos.y - center.y)),
+        })),
+      });
+    }
+  }
+  const units = plan.army.units.map((unit): UnitSetup => ({
+    ...unit,
+    ...(orders.get(unit.id) ?? { path: [], reaction: 'advance' }),
+  }));
+  return { ...plan, army: { units } };
 }
 
 export function loadPlan(): PlayerPlan {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const p = JSON.parse(raw) as PlayerPlan;
-      if (p.army?.units?.length && p.army.groups) return p;
+      const plan = JSON.parse(raw) as PlayerPlan;
+      if (plan.army?.units?.length && plan.army.units.every((unit) => Array.isArray(unit.path))) return plan;
+    }
+  } catch {
+    /* 旧版の保存データがあれば読み込む */
+  }
+  try {
+    const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (raw) {
+      const plan = JSON.parse(raw) as LegacyPlan;
+      if (plan.army?.units?.length && Array.isArray(plan.army.groups)) return migratePlan(plan);
     }
   } catch {
     /* 読めなければ初期状態 */
@@ -52,42 +93,4 @@ export function savePlan(plan: PlayerPlan): void {
   } catch {
     /* 保存できなくても続行 */
   }
-}
-
-export function groupOf(army: ArmySetup, unitId: string): GroupSetup {
-  return army.groups.find((g) => g.unitIds.includes(unitId))!;
-}
-
-function nextGroupId(army: ArmySetup): string {
-  let n = 1;
-  const ids = new Set(army.groups.map((g) => g.id));
-  while (ids.has(`g${n}`)) n++;
-  return `g${n}`;
-}
-
-/** 選んだ部隊で新しいグループを作る（元のグループから抜ける。矢印は空、反応は「進む」） */
-export function createGroup(army: ArmySetup, unitIds: string[]): string {
-  const set = new Set(unitIds);
-  for (const g of army.groups) g.unitIds = g.unitIds.filter((id) => !set.has(id));
-  army.groups = army.groups.filter((g) => g.unitIds.length > 0);
-  const id = nextGroupId(army);
-  // 部隊の並び順（units の順）に揃える
-  const ordered = army.units.map((u) => u.id).filter((id) => set.has(id));
-  army.groups.push({ id, unitIds: ordered, path: [], reaction: 'advance' });
-  return id;
-}
-
-/** グループを解除し、各部隊を単独グループに戻す */
-export function ungroup(army: ArmySetup, groupId: string): void {
-  const g = army.groups.find((x) => x.id === groupId);
-  if (!g || g.unitIds.length <= 1) return;
-  army.groups = army.groups.filter((x) => x !== g);
-  for (const uid of g.unitIds) {
-    army.groups.push({ id: nextGroupId(army), unitIds: [uid], path: [], reaction: g.reaction });
-  }
-}
-
-export function setPath(army: ArmySetup, groupId: string, path: Vec[]): void {
-  const g = army.groups.find((x) => x.id === groupId);
-  if (g) g.path = path;
 }

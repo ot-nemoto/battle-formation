@@ -4,8 +4,8 @@ import { runBattle, type BattleEvent } from '../core/simulation';
 import type { BattleResult, Frame, Reaction, Side, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
-import { centroid, drawArrow, drawField, drawUnit, GROUP_COLORS, LEGEND_HTML, setupCanvas, TYPE_NAME, View } from './render';
-import { configFor, createGroup, defaultPlan, groupOf, loadPlan, savePlan, setPath, ungroup, type PlayerPlan } from './state';
+import { drawArrow, drawField, drawUnit, ORDER_COLORS, LEGEND_HTML, setupCanvas, TYPE_NAME, View } from './render';
+import { configFor, defaultPlan, loadPlan, savePlan, type PlayerPlan } from './state';
 
 const app = document.getElementById('app')!;
 let plan: PlayerPlan = loadPlan();
@@ -13,9 +13,9 @@ let plan: PlayerPlan = loadPlan();
 const REACTION_LABEL: Record<Reaction, string> = { advance: '進む', hold: '止まる', retreat: '引く' };
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
-function groupColor(groupId: string): string {
-  const idx = plan.army.groups.findIndex((g) => g.id === groupId);
-  return GROUP_COLORS[idx % GROUP_COLORS.length];
+function orderColor(unitId: string): string {
+  const idx = plan.army.units.findIndex((u) => u.id === unitId);
+  return ORDER_COLORS[idx % ORDER_COLORS.length];
 }
 
 // ============================================================
@@ -25,7 +25,7 @@ function showSetup(): void {
   const cfg = configFor(plan);
   const view = new View(cfg);
   const selected = new Set<string>();
-  let mode: { kind: 'select' } | { kind: 'draw'; groupId: string } = { kind: 'select' };
+  let mode: { kind: 'select' } | { kind: 'draw'; unitId: string } = { kind: 'select' };
   let drag:
     | null
     | { kind: 'move'; last: Vec; moved: boolean }
@@ -39,7 +39,7 @@ function showSetup(): void {
       <div>
         <canvas id="field"></canvas>
         <p class="hint" id="hint"></p>
-        <p class="hint">${LEGEND_HTML}　右上の色の点＝所属グループ</p>
+        <p class="hint">${LEGEND_HTML}　色の点と矢印は各部隊の進軍ルート</p>
       </div>
       <div class="panel" id="panel"></div>
     </div>`;
@@ -51,13 +51,6 @@ function showSetup(): void {
   const unitAt = (p: Vec) =>
     [...plan.army.units].reverse().find((u) => Math.hypot(u.pos.x - p.x, u.pos.y - p.y) <= cfg.unitDiameter / 2);
 
-  /** 選択中の部隊がすべて同じグループなら、そのグループ */
-  const activeGroup = () => {
-    if (selected.size === 0) return null;
-    const gs = new Set([...selected].map((id) => groupOf(plan.army, id).id));
-    return gs.size === 1 ? plan.army.groups.find((g) => g.id === [...gs][0])! : null;
-  };
-
   const commit = () => {
     savePlan(plan);
     errors = [];
@@ -67,20 +60,16 @@ function showSetup(): void {
 
   function draw(): void {
     drawField(ctx, view, ['player']);
-    for (const g of plan.army.groups) {
-      const us = plan.army.units.filter((u) => g.unitIds.includes(u.id));
-      drawArrow(ctx, view, centroid(us.map((u) => u.pos)), g.path, groupColor(g.id));
-    }
+    for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id));
     if (drag?.kind === 'draw' && mode.kind === 'draw') {
-      const g = plan.army.groups.find((x) => x.id === (mode as { groupId: string }).groupId)!;
-      const us = plan.army.units.filter((u) => g.unitIds.includes(u.id));
-      drawArrow(ctx, view, centroid(us.map((u) => u.pos)), drag.points, '#333');
+      const { unitId } = mode;
+      const unit = plan.army.units.find((u) => u.id === unitId)!;
+      drawArrow(ctx, view, unit.pos, drag.points, '#333');
     }
     for (const u of plan.army.units) {
-      const g = groupOf(plan.army, u.id);
       drawUnit(ctx, view, u.pos, 'player', u.type, cfg.unitStrength, {
         selected: selected.has(u.id),
-        groupColor: g.unitIds.length > 1 || g.path.length > 0 ? groupColor(g.id) : undefined,
+        orderColor: u.path.length > 0 ? orderColor(u.id) : undefined,
       });
     }
     if (drag?.kind === 'box') {
@@ -93,7 +82,7 @@ function showSetup(): void {
     }
     hint.textContent =
       mode.kind === 'draw'
-        ? '戦場上をドラッグして矢印を描いてください（グループの基準点＝重心から、描いた線をたどります）。'
+        ? '戦場上をドラッグして、この部隊がたどるルートを描いてください。'
         : 'クリックで部隊を選択（Shift で追加）、空き地をドラッグで範囲選択、選択中の部隊をドラッグで移動（配置範囲内のみ）。';
   }
 
@@ -176,7 +165,8 @@ function showSetup(): void {
       const last = drag.points[drag.points.length - 1];
       const end = clampField(fieldPoint(ev));
       if (Math.hypot(end.x - last.x, end.y - last.y) > 0.05) drag.points.push(end);
-      setPath(plan.army, mode.groupId, drag.points);
+      const { unitId } = mode;
+      plan.army.units.find((u) => u.id === unitId)!.path = drag.points;
       mode = { kind: 'select' };
     }
     drag = null;
@@ -185,9 +175,8 @@ function showSetup(): void {
 
   function renderPanel(): void {
     const count = (t: UnitType) => plan.army.units.filter((u) => u.type === t).length;
-    const ag = activeGroup();
     const selCount = selected.size;
-    const groups = plan.army.groups;
+    const units = plan.army.units;
     panel.innerHTML = `
       <section>
         <h2>編制</h2>
@@ -198,33 +187,31 @@ function showSetup(): void {
           にする</div>
       </section>
       <section>
-        <h2>グループ</h2>
-        <p class="small">選択中：${selCount} 部隊${ag ? `（グループ ${ag.id}）` : selCount ? '（複数グループにまたがる）' : ''}</p>
+        <h2>部隊ごとの指示</h2>
         <div class="row">
-          <button id="mk-group" ${selCount >= 1 ? '' : 'disabled'}>選択した部隊でグループ作成</button>
+          <p class="small">選択中：${selCount} 部隊</p>
           <button id="sel-all">全選択</button>
         </div>
-        <table class="groups">
-          ${groups
+        <table class="orders">
+          ${units
             .map(
-              (g) => `
-            <tr class="${ag?.id === g.id ? 'active' : ''}" data-gid="${g.id}">
-              <td><span class="swatch" style="background:${groupColor(g.id)}"></span></td>
-              <td class="gname">${g.id}<br><span class="small">${g.unitIds.length} 部隊</span></td>
+              (u, i) => `
+            <tr class="${selected.has(u.id) ? 'active' : ''}">
+              <td><span class="swatch" style="background:${orderColor(u.id)}"></span></td>
+              <td><button data-select-unit="${i}">${i + 1} ${TYPE_NAME[u.type]}</button></td>
               <td>反応
-                <select data-reaction="${g.id}">
-                  ${(['advance', 'hold', 'retreat'] as Reaction[]).map((r) => `<option value="${r}" ${g.reaction === r ? 'selected' : ''}>${REACTION_LABEL[r]}</option>`).join('')}
+                <select data-reaction="${i}" aria-label="${i + 1} ${TYPE_NAME[u.type]}の反応">
+                  ${(['advance', 'hold', 'retreat'] as Reaction[]).map((r) => `<option value="${r}" ${u.reaction === r ? 'selected' : ''}>${REACTION_LABEL[r]}</option>`).join('')}
                 </select></td>
               <td>
-                <button data-draw="${g.id}" class="${mode.kind === 'draw' && mode.groupId === g.id ? 'on' : ''}">矢印を描く</button>
-                <button data-clear="${g.id}" ${g.path.length ? '' : 'disabled'}>消す</button>
-                ${g.unitIds.length > 1 ? `<button data-ungroup="${g.id}">解除</button>` : ''}
+                <button data-draw="${i}" class="${mode.kind === 'draw' && mode.unitId === u.id ? 'on' : ''}">矢印を描く</button>
+                <button data-clear="${i}" ${u.path.length ? '' : 'disabled'}>消す</button>
               </td>
             </tr>`,
             )
             .join('')}
         </table>
-        <p class="small">矢印のないグループはその場で待機します。本陣へ行かせたい場合は本陣まで描いてください。</p>
+        <p class="small">索敵時は部隊ごとに反応します。矢印のない部隊は敵が見えない間、その場で待機します。</p>
       </section>
       <section>
         <h2>対戦設定</h2>
@@ -251,47 +238,38 @@ function showSetup(): void {
         commit();
       }),
     );
-    panel.querySelector('#mk-group')!.addEventListener('click', () => {
-      createGroup(plan.army, [...selected]);
-      commit();
-    });
     panel.querySelector('#sel-all')!.addEventListener('click', () => {
-      plan.army.units.forEach((u) => selected.add(u.id));
+      units.forEach((u) => selected.add(u.id));
       commit();
     });
-    panel.querySelectorAll<HTMLTableRowElement>('tr[data-gid]').forEach((tr) =>
-      tr.querySelector('.gname')!.addEventListener('click', () => {
+    panel.querySelectorAll<HTMLButtonElement>('[data-select-unit]').forEach((b) =>
+      b.addEventListener('click', () => {
+        mode = { kind: 'select' };
         selected.clear();
-        groups.find((g) => g.id === tr.dataset.gid)!.unitIds.forEach((id) => selected.add(id));
+        selected.add(units[Number(b.dataset.selectUnit)].id);
         renderPanel();
         draw();
       }),
     );
     panel.querySelectorAll<HTMLSelectElement>('[data-reaction]').forEach((s) =>
       s.addEventListener('change', () => {
-        groups.find((g) => g.id === s.dataset.reaction)!.reaction = s.value as Reaction;
+        units[Number(s.dataset.reaction)].reaction = s.value as Reaction;
         commit();
       }),
     );
     panel.querySelectorAll<HTMLButtonElement>('[data-draw]').forEach((b) =>
       b.addEventListener('click', () => {
-        const gid = b.dataset.draw!;
-        mode = mode.kind === 'draw' && mode.groupId === gid ? { kind: 'select' } : { kind: 'draw', groupId: gid };
+        const { id } = units[Number(b.dataset.draw)];
+        mode = mode.kind === 'draw' && mode.unitId === id ? { kind: 'select' } : { kind: 'draw', unitId: id };
         selected.clear();
-        groups.find((g) => g.id === gid)!.unitIds.forEach((id) => selected.add(id));
+        selected.add(id);
         renderPanel();
         draw();
       }),
     );
     panel.querySelectorAll<HTMLButtonElement>('[data-clear]').forEach((b) =>
       b.addEventListener('click', () => {
-        setPath(plan.army, b.dataset.clear!, []);
-        commit();
-      }),
-    );
-    panel.querySelectorAll<HTMLButtonElement>('[data-ungroup]').forEach((b) =>
-      b.addEventListener('click', () => {
-        ungroup(plan.army, b.dataset.ungroup!);
+        units[Number(b.dataset.clear)].path = [];
         commit();
       }),
     );
@@ -393,10 +371,7 @@ function showBattle(): void {
     const f = frameAt(playT);
     drawField(ctx, view, ['player', 'enemy']);
     // 自軍の矢印のみ表示
-    for (const g of plan.army.groups) {
-      const us = plan.army.units.filter((u) => g.unitIds.includes(u.id));
-      drawArrow(ctx, view, centroid(us.map((u) => u.pos)), g.path, groupColor(g.id) + '99');
-    }
+    for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id) + '99');
     for (const u of f.units) drawUnit(ctx, view, u, u.side, u.type, u.strength, { engaged: u.engaged });
 
     clock.textContent = `経過 ${f.time.toFixed(2)} 秒 ／ 制限 ${cfg.timeLimit} 秒`;
