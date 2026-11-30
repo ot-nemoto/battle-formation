@@ -314,13 +314,13 @@ export class Simulation {
       fromRipple = target !== null;
     }
 
+    u.targetFromRipple = fromRipple;
     if (target === previous) return;
     if (previous) {
       const why = previous.alive ? 'lost' : 'destroyed';
       this.events.push({ time: t, kind: 'reactEnd', unit: u.id, target: previous.id, why });
     }
     u.target = target;
-    u.targetFromRipple = fromRipple;
     u.detour = null;
     if (target) {
       this.events.push({
@@ -544,13 +544,28 @@ export class Simulation {
     unit.pos = add(unit.pos, delta);
   }
 
-  private positionDuringStep(unit: UnitState, elapsed: number): Vec {
-    let remaining = this.cfg.speed * elapsed;
+  private rippleReachedUnit(unit: UnitState, signal: RippleSignal, from: number, to: number): boolean {
+    const spread = this.cfg.battleRippleSpeed;
+    let time = from;
     for (const { start, delta, distance } of this.stepMovement.get(unit) ?? []) {
-      if (remaining < distance) return add(start, scale(delta, remaining / distance));
-      remaining -= distance;
+      const duration = distance / this.cfg.speed;
+      const interval = Math.min(duration, to - time);
+      const offset = sub(start, signal.center);
+      const velocity = scale(delta, 1 / duration);
+      const radius = (time - signal.startedAt) * spread + EPS;
+      // 部隊と波紋中心の距離の二乗から半径の二乗を引いた式の最小値を調べる。
+      const quadratic = this.cfg.speed ** 2 - spread ** 2;
+      const linear = 2 * (offset.x * velocity.x + offset.y * velocity.y - radius * spread);
+      const constant = offset.x ** 2 + offset.y ** 2 - radius ** 2;
+      const gap = (elapsed: number) => (quadratic * elapsed + linear) * elapsed + constant;
+      if (constant <= 0 || gap(interval) <= 0) return true;
+      const closest = -linear / (2 * quadratic);
+      if (quadratic > 0 && closest > 0 && closest < interval && gap(closest) <= 0) return true;
+      time += duration;
+      if (time >= to) return false;
     }
-    return unit.pos;
+    // 移動を終えた部隊には、判定時刻までに広がった波紋が届くかを調べる。
+    return dist(unit.pos, signal.center) <= (to - signal.startedAt) * spread + EPS;
   }
 
   private remaining(): Record<Side, number> {
@@ -571,16 +586,12 @@ export class Simulation {
       const radius = Math.min(maxRadius, (sampleTime - signal.startedAt) * speed);
       for (const unit of units) {
         if (signal.notified.has(unit)) continue;
-        // 波紋がステップ途中で止まる場合は、経由点や移動終了を含む経路上の位置を使う。
-        const pos = previous && sampleTime < time - EPS
-          ? this.positionDuringStep(unit, sampleTime - previous.time)
-          : unit.pos;
-        if (dist(pos, signal.center) > radius + EPS) continue;
+        const enemy = signal.enemies[unit.side];
+        if (!enemy.alive || !this.rippleReachedUnit(unit, signal, previous?.time ?? time, sampleTime)) continue;
         signal.notified.add(unit);
         const until = sampleTime + duration;
         unit.alertUntil = Math.max(unit.alertUntil, until);
-        const enemy = signal.enemies[unit.side];
-        if (enemy.alive) unit.warnings.set(enemy, Math.max(unit.warnings.get(enemy) ?? 0, until));
+        unit.warnings.set(enemy, Math.max(unit.warnings.get(enemy) ?? 0, until));
       }
       frames.push({ center: signal.center, radius });
       return true;

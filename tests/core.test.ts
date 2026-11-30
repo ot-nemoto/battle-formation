@@ -171,6 +171,60 @@ describe('段階1：戦闘コア', () => {
     expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:march')).toMatchObject({ x: 3, y: 3 });
   });
 
+  it('計算ステップの途中で波紋を横切った部隊にも届く', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 4 }, reaction: 'hold' },
+        { id: 'march', type: 'spear', pos: { x: 1, y: 3 }, path: [{ x: 9, y: 3 }], reaction: 'hold' },
+      ]),
+      enemy: soloArmy([{ id: 'front', type: 'spear', pos: { x: 5, y: 5 }, reaction: 'hold' }]),
+    };
+    const cfg = makeConfig({ deployDepth: 5, dt: 2, speed: 4, battleRippleSpeed: 1.8, battleRippleRadius: 3.6, timeLimit: 4 });
+    const result = runBattle(setup, cfg);
+    expect(result.frames[1].units.find((unit) => unit.id === 'P:march')).toMatchObject({ x: 9, y: 3, alerted: true });
+    expect(result.events).toContainEqual(expect.objectContaining({
+      kind: 'reactStart', time: 2, unit: 'P:march', target: 'E:front', source: 'ripple',
+    }));
+  });
+
+  it('狼煙が届く前に交戦相手が撃破された場合は危機を表示しない', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'archer', pos: { x: 5, y: 4 }, reaction: 'hold' },
+        { id: 'support', type: 'spear', pos: { x: 3, y: 4 }, reaction: 'advance' },
+      ]),
+      enemy: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 5 } },
+        { id: 'reserve', type: 'spear', pos: { x: 9, y: 7 }, reaction: 'hold' },
+      ]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 5, unitStrength: 4, timeLimit: 0.8 }));
+    expect(result.events).toContainEqual({ kind: 'destroyed', unit: 'E:front', time: 0.05 });
+    expect(result.frames.some((frame) => frame.units.some((u) => u.id === 'P:support' && u.alerted))).toBe(false);
+    expect(result.events.some((e) => e.kind === 'reactStart' && e.unit === 'P:support')).toBe(false);
+  });
+
+  it('索敵範囲から外れた敵も狼煙を頼りに追い続ける', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: '0', type: 'spear', pos: { x: 3.692, y: 4.485 }, reaction: 'advance' },
+        { id: '1', type: 'spear', pos: { x: 4.450, y: 5.435 }, reaction: 'retreat' },
+        { id: '2', type: 'spear', pos: { x: 3.203, y: 5.709 }, reaction: 'advance' },
+        { id: '3', type: 'spear', pos: { x: 6.490, y: 5.218 }, reaction: 'hold' },
+      ]),
+      enemy: soloArmy([
+        { id: '0', type: 'spear', pos: { x: 5.808, y: 4.577 }, reaction: 'hold' },
+        { id: '1', type: 'spear', pos: { x: 7.104, y: 6.138 }, reaction: 'advance' },
+        { id: '2', type: 'spear', pos: { x: 5.778, y: 5.713 }, reaction: 'advance' },
+        { id: '3', type: 'spear', pos: { x: 4.814, y: 4.103 }, reaction: 'hold' },
+      ]),
+    };
+    const cfg = makeConfig({ deployDepth: 7, dt: 0.1, unitStrength: 100, battleRippleRadius: 4, battleAlertDuration: 0.5, timeLimit: 5 });
+    const result = runBattle(setup, cfg);
+    const trackingEnds = result.events.filter((e) => e.kind === 'reactEnd' && e.unit === 'P:2' && e.target === 'E:2');
+    expect(trackingEnds).toEqual([expect.objectContaining({ why: 'destroyed' })]);
+  });
+
   it('決定性：同じ入力で 2 回実行すると完全一致する', () => {
     const setup = tenVsTen();
     for (const mode of ['all', 'single'] as const) {
