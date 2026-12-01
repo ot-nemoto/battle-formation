@@ -71,7 +71,7 @@ function showSetup(): void {
     | { kind: 'move'; last: Vec; route?: UnitSetup }
     | { kind: 'box'; from: Vec; to: Vec; route?: UnitSetup }
     | { kind: 'waypoint'; index: number; offset: Vec; point: Vec }
-    | { kind: 'draw'; from: Vec; anchor: Vec; canExtend: boolean; moved: boolean; end?: Vec } = null;
+    | { kind: 'draw'; from: Vec; anchor: Vec; moved: boolean; end?: Vec } = null;
   let deletedRoute: { unit: UnitSetup; path: Vec[] } | undefined;
   let activeVertex: number | undefined;
   const setupListeners = new AbortController();
@@ -324,34 +324,24 @@ function showSetup(): void {
   }
 
   function waypointAt(path: Vec[], p: Vec): number | undefined {
-    const endpoint = path.at(-1);
-    if (!endpoint) return undefined;
     let nearest: number | undefined;
     let distance = fieldDistance(14);
-    for (let index = path.length - 2; index >= 0; index--) {
+    const endpoint = path.length - 1;
+    for (let index = endpoint; index >= 0; index--) {
       const gap = dist(p, path[index]);
-      if (gap >= distance) continue;
-      nearest = index;
-      distance = gap;
+      // 終点と重なった中間点をつかんで離せるようにする。
+      if (gap < distance || (gap === distance && nearest === endpoint)) {
+        nearest = index;
+        distance = gap;
+      }
     }
-    // 終点と同じ位置でも、中間点をつかんで離せる。
-    return distance <= dist(p, endpoint) ? nearest : undefined;
+    return nearest;
   }
 
   function editRouteAt(p: Vec): void {
     const editing = editingUnit();
     if (!editing) return;
-    const endpoint = editing.path.at(-1);
-    if (endpoint && dist(endpoint, p) <= fieldDistance(14)) {
-      activeVertex = editing.path.length - 1;
-      return;
-    }
     const unit = unitAt(p);
-    const route = tappableRoute(p, unit);
-    if (route && route !== editing) {
-      editRoute(route);
-      return;
-    }
     if (unit && unitBodyContains(cfg, unit.pos, initialHeading(unit.pos, unit.path, 'player'), p)) {
       selectUnit(unit);
       return;
@@ -368,6 +358,11 @@ function showSetup(): void {
       }
       return;
     }
+    const route = routeAt(p);
+    if (route) {
+      editRoute(route);
+      return;
+    }
     if (unit) selectUnit(unit);
     else exitRouteEditor();
   }
@@ -382,7 +377,7 @@ function showSetup(): void {
       const waypoint = placing ? undefined : waypointAt(editing.path, p);
       if (waypoint === undefined) {
         const anchor = editing.path.at(-1) ?? editing.pos;
-        drag = { kind: 'draw', from: p, anchor, canExtend: placing || dist(anchor, p) <= fieldDistance(18), moved: false };
+        drag = { kind: 'draw', from: p, anchor, moved: false };
       } else {
         const point = editing.path[waypoint];
         drag = { kind: 'waypoint', index: waypoint, offset: sub(point, p), point };
@@ -424,7 +419,7 @@ function showSetup(): void {
       drag.point = clampField(add(p, drag.offset));
     } else {
       drag.moved ||= dist(drag.from, p) > fieldDistance(8);
-      drag.end = drag.moved && drag.canExtend ? routeDestination(drag.anchor, p) : undefined;
+      drag.end = drag.moved && mode.kind === 'draw' && mode.placing ? routeDestination(drag.anchor, p) : undefined;
     }
     draw();
   });
@@ -442,7 +437,7 @@ function showSetup(): void {
         if (u.pos.x >= x0 && u.pos.x <= x1 && u.pos.y >= y0 && u.pos.y <= y1) selected.add(u.id);
     } else if (drag.kind === 'draw' && mode.kind === 'draw') {
       const moved = drag.moved || dist(drag.from, p) > fieldDistance(8);
-      if (mode.placing || (moved && drag.canExtend)) {
+      if (mode.placing) {
         const end = routeDestination(drag.anchor, p);
         const editing = editingUnit();
         if (end && editing) {
