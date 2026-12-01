@@ -9,13 +9,22 @@ export interface Vec {
 }
 
 export interface MarchWaypoint extends Vec {
+  id?: string;
+  name?: string;
   wait?: number;
+  next?: MarchStart;
 }
 
-export type MarchStart = { kind: 'time'; seconds: number } | { kind: 'contact'; allyId: string };
+export type MarchSignal = ({ kind: 'contact' } | { kind: 'arrival'; waypointId: string }) & {
+  allyId: string;
+  fallback?: number;
+};
+export type MarchStart = { kind: 'time'; seconds: number } | MarchSignal;
 export type MarchWait =
   | { kind: 'departure' | 'waypoint'; remaining: number }
-  | { kind: 'contact'; allyId: string };
+  | (Pick<MarchSignal, 'allyId'> & (
+    { kind: 'contact' } | { kind: 'arrival'; waypointId: string }
+  ) & { fallbackRemaining?: number });
 
 /** 部隊の初期設定 */
 export interface UnitSetup {

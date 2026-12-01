@@ -2,7 +2,7 @@ import './style.css';
 import { EPS } from '../core/config';
 import { add, dist, initialHeading, sub } from '../core/geometry';
 import { runBattle } from '../core/simulation';
-import type { Frame, MarchStart, MarchWaypoint, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
+import type { Frame, MarchSignal, MarchStart, MarchWaypoint, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
 import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, unitBodyContains, VIEW, View } from './render';
@@ -52,6 +52,7 @@ function bindFieldLineControls(redraw: () => void): void {
 
 const REACTION_LABEL: Record<Reaction, string> = { advance: '進む', hold: '止まる', retreat: '引く' };
 const unitLabel = (unit: UnitSetup, index: number) => `${index + 1} ${TYPE_NAME[unit.type]}`;
+const waypointLabel = (point: MarchWaypoint, index: number) => point.name?.trim() || `頂点 ${index + 1}`;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 function orderColor(unitId: string): string {
@@ -75,6 +76,7 @@ function showSetup(): void {
     | { kind: 'draw'; from: Vec; anchor: Vec; moved: boolean; end?: Vec } = null;
   let deletedRoute: { unit: UnitSetup; path: MarchWaypoint[]; start?: MarchStart } | undefined;
   let activeVertex: number | undefined;
+  let pickingArrival = false;
   const setupListeners = new AbortController();
   let errors: string[] = [];
 
@@ -89,6 +91,10 @@ function showSetup(): void {
           <div id="route-controls" class="route-controls" role="group" aria-label="進軍経路"></div>
           <p class="hint" id="hint"></p>
         </div>
+        <details id="march-plan" class="march-plan" open>
+          <summary>作戦一覧</summary>
+          <div id="march-plan-items"></div>
+        </details>
         <p class="hint">${fieldLegend(cfg)}　色の点と矢印は各部隊の進軍ルート</p>
       </div>
       <div class="panel" id="panel"></div>
@@ -100,6 +106,7 @@ function showSetup(): void {
   const routeEditor = document.getElementById('route-editor')!;
   const routeControls = document.getElementById('route-controls')!;
   const hint = document.getElementById('hint')!;
+  const planItems = document.getElementById('march-plan-items')!;
   bindFieldLineControls(draw);
 
   const unitAt = (p: Vec) =>
@@ -128,6 +135,7 @@ function showSetup(): void {
   function exitRouteEditor(): void {
     mode = { kind: 'select' };
     activeVertex = undefined;
+    pickingArrival = false;
   }
 
   function updateRoute(unit: UnitSetup, path: MarchWaypoint[]): void {
@@ -137,23 +145,99 @@ function showSetup(): void {
 
   function timingControls(unit: UnitSetup): string {
     if (mode.kind !== 'draw' || mode.placing || !unit.path.length) return '';
-    if (activeVertex !== undefined) {
-      if (activeVertex === unit.path.length - 1) return '';
-      return `<label class="route-timing">頂点 ${activeVertex + 1} に到着してから
-        <input type="number" data-route-seconds="waypoint" aria-label="頂点での待機秒数" min="0" step="0.1" value="${esc(String(unit.path[activeVertex].wait ?? 0))}"> 秒待つ</label>`;
-    }
-    const start = unit.marchStart;
-    const contact = start?.kind === 'contact';
-    return `<div class="route-timing">
-      <label>出発の合図 <select id="march-trigger">
-        <option value="">開戦からの時間</option>
-        ${plan.army.units.map((ally, index) => ally === unit ? '' : `<option value="${esc(ally.id)}"
-          ${contact && start.allyId === ally.id ? 'selected' : ''}>${unitLabel(ally, index)}の接敵</option>`).join('')}
+    if (pickingArrival) return '<div class="route-timing">合図にする味方の丸印を盤面で選択 <button type="button" data-route-action="cancel-pick">取り消す</button></div>';
+    const point = activeVertex === undefined ? undefined : unit.path[activeVertex];
+    const name = point ? `<label class="route-timing">地点名 <input type="text" id="waypoint-name" maxlength="20"
+      placeholder="頂点 ${(activeVertex ?? 0) + 1}" value="${esc(point.name ?? '')}"></label>` : '';
+    if (point && activeVertex === unit.path.length - 1) return name;
+    const start = getCondition(unit);
+    const signal = start?.kind === 'contact' || start?.kind === 'arrival' ? start : undefined;
+    const value = signal?.kind === 'contact' ? `contact:${signal.allyId}` : start?.kind ?? (point ? 'none' : 'time');
+    const hasTargets = plan.army.units.some((ally) => ally !== unit && ally.path.length > 0);
+    const options = [
+      ...(point ? [['none', '合図なし']] : []),
+      ['time', '開戦からの時間'],
+      ...plan.army.units.flatMap((ally, index) => ally === unit ? [] : [[`contact:${ally.id}`, `${unitLabel(ally, index)}の接敵`]]),
+      ['arrival', hasTargets || value === 'arrival' ? '味方の頂点到着' : '味方の頂点到着（経路が必要）'],
+    ];
+    const seconds = (key: string, label: string, n: number) => `<input type="number" data-route-seconds="${key}"
+      aria-label="${label}" min="0" step="0.1" value="${esc(String(n))}">`;
+    const follow = point ? '次の区間' : '出発';
+    return `${name}<div class="route-timing">
+      <label>${follow}の合図 <select id="march-trigger">
+        ${options.map(([key, label]) => `<option value="${esc(key)}" ${key === value ? 'selected' : ''}
+          ${key === 'arrival' && !hasTargets && key !== value ? 'disabled' : ''}>${label}</option>`).join('')}
       </select></label>
-      ${contact ? '' : `<label>開戦から <input type="number" data-route-seconds="departure" aria-label="出発までの秒数"
-        min="0" step="0.1" value="${esc(String(start?.kind === 'time' ? start.seconds : 0))}"> 秒後に出発</label>`}
+      ${value === 'time' ? `<label>開戦から ${seconds('departure', point ? '再出発までの秒数' : '出発までの秒数',
+        start?.kind === 'time' ? start.seconds : 0)} 秒後</label>` : ''}
+      ${point ? `<label>到着後 ${seconds('waypoint', '頂点での待機秒数', point.wait ?? 0)} 秒待つ</label>` : ''}
+      ${signal?.kind === 'arrival' ? `<span>${esc(describeCondition(signal))}</span>
+        <button type="button" data-route-action="pick">地点を選び直す</button>` : ''}
+      ${signal ? `<label>合図が来なければ <select id="march-fallback">
+        <option value="" ${signal.fallback === undefined ? 'selected' : ''}>待ち続ける</option>
+        <option value="time" ${signal.fallback !== undefined ? 'selected' : ''}>開戦からの時刻で進む</option>
+      </select></label>
+      ${signal.fallback !== undefined ? `<label>開戦から ${seconds('fallback', '代わりに進むまでの秒数', signal.fallback)} 秒後</label>` : ''}` : ''}
     </div>`;
   }
+
+  function getCondition(unit: UnitSetup): MarchStart | undefined {
+    return activeVertex === undefined ? unit.marchStart : unit.path[activeVertex]?.next;
+  }
+
+  function setCondition(unit: UnitSetup, condition: MarchStart | undefined): void {
+    if (activeVertex === undefined) unit.marchStart = condition;
+    else patchVertex(unit, { next: condition });
+  }
+
+  function patchVertex(unit: UnitSetup, patch: Partial<MarchWaypoint>): void {
+    if (activeVertex === undefined) return;
+    const path = [...unit.path];
+    path[activeVertex] = { ...path[activeVertex], ...patch };
+    updateRoute(unit, path);
+  }
+
+  function describeCondition(condition: MarchStart): string {
+    if (condition.kind === 'time') return `開戦から ${condition.seconds} 秒`;
+    const index = plan.army.units.findIndex((ally) => ally.id === condition.allyId);
+    const ally = plan.army.units[index];
+    const name = ally ? unitLabel(ally, index) : '指定した味方';
+    if (condition.kind === 'contact') return `${name}が接敵`;
+    const at = ally?.path.findIndex((point) => point.id === condition.waypointId) ?? -1;
+    return `${name}が${at < 0 ? '削除された地点' : `「${waypointLabel(ally.path[at], at)}」`}に到着`;
+  }
+
+  function renderMarchPlan(): void {
+    const rows: string[] = [];
+    for (const [index, unit] of plan.army.units.entries()) {
+      const addRow = (label: string, idx: number, condition?: MarchStart, wait = 0) => {
+        const parts = [];
+        if (condition && (condition.kind !== 'time' || condition.seconds > 0)) {
+          parts.push(describeCondition(condition));
+          if (condition.kind !== 'time' && condition.fallback !== undefined) parts.push(`合図なしなら開戦 ${condition.fallback} 秒後`);
+        }
+        if (wait > 0) parts.push(`到着後 ${wait} 秒待つ`);
+        if (parts.length) rows.push(`<li><button type="button" data-plan-unit="${index}" data-plan-point="${idx}">
+          ${unitLabel(unit, index)}・${esc(label)}</button> ${esc(parts.join(' ／ '))}</li>`);
+      };
+      if (unit.path.length) addRow('出発', -1, unit.marchStart);
+      unit.path.slice(0, -1).forEach((point, idx) => addRow(waypointLabel(point, idx), idx, point.next, point.wait));
+    }
+    planItems.innerHTML = rows.length ? `<ul>${rows.join('')}</ul>` : '<p class="small">矢印や頂点に設定した進軍条件がここに表示されます。</p>';
+  }
+
+  planItems.addEventListener('click', (ev) => {
+    const button = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-plan-unit]');
+    if (!button) return;
+    const unit = plan.army.units[Number(button.dataset.planUnit)];
+    editRoute(unit);
+    const index = Number(button.dataset.planPoint);
+    activeVertex = index >= 0 ? index : undefined;
+    renderPanel();
+    draw();
+    routeEditor.scrollIntoView({ block: 'nearest' });
+    routeControls.querySelector<HTMLElement>('select, input')?.focus({ preventScroll: true });
+  });
 
   function renderRouteControls(): void {
     const unit = routeUnit();
@@ -168,7 +252,7 @@ function showSetup(): void {
     const title = `${unitLabel(unit, plan.army.units.indexOf(unit))}の進軍経路`;
     routeControls.innerHTML = `
       <strong><span class="swatch" style="background:${orderColor(unit.id)}"></span> ${title}</strong>
-      <div class="route-actions">
+      <div class="route-actions" ${pickingArrival ? 'hidden' : ''}>
         ${editing
           ? `${hasRoute && !placing ? '<button type="button" class="primary" data-route-action="add">＋ 終点から延ばす</button>' : ''}
              ${vertexSelected ? '<button type="button" data-route-action="delete-vertex" class="route-delete">頂点を削除</button>' : ''}`
@@ -182,6 +266,12 @@ function showSetup(): void {
     const action = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-route-action]')?.dataset.routeAction;
     const unit = routeUnit();
     if (!unit || !action) return;
+    if (action === 'pick' || action === 'cancel-pick') {
+      pickingArrival = action === 'pick';
+      renderRouteControls();
+      draw();
+      return;
+    }
     if (action === 'edit' || action === 'add') {
       editRoute(unit, action === 'add' || unit.path.length === 0);
     } else if (action === 'delete' || (action === 'delete-vertex' && activeVertex !== undefined)) {
@@ -205,32 +295,54 @@ function showSetup(): void {
   routeControls.addEventListener('input', (ev) => {
     const input = ev.target;
     const unit = editingUnit();
-    if (!(input instanceof HTMLInputElement) || !input.dataset.routeSeconds || !unit) return;
+    if (!(input instanceof HTMLInputElement) || !unit) return;
+    if (input.id === 'waypoint-name') {
+      patchVertex(unit, { name: input.value });
+      savePlan(plan);
+      renderMarchPlan();
+      draw();
+      return;
+    }
+    if (!input.dataset.routeSeconds) return;
     const seconds = input.valueAsNumber;
     if (!Number.isFinite(seconds) || seconds < 0) return;
     if (input.dataset.routeSeconds === 'departure') {
-      unit.marchStart = { kind: 'time', seconds };
-    } else if (activeVertex !== undefined && activeVertex < unit.path.length - 1) {
-      const path = [...unit.path];
-      path[activeVertex] = { ...path[activeVertex], wait: seconds };
-      updateRoute(unit, path);
+      setCondition(unit, { kind: 'time', seconds });
+    } else if (input.dataset.routeSeconds === 'waypoint') {
+      patchVertex(unit, { wait: seconds });
+    } else {
+      const condition = getCondition(unit);
+      if (condition && condition.kind !== 'time') setCondition(unit, { ...condition, fallback: seconds });
     }
     savePlan(plan);
+    renderMarchPlan();
   });
   routeControls.addEventListener('change', (ev) => {
     const control = ev.target;
     const unit = editingUnit();
-    if (control instanceof HTMLInputElement && unit && (!Number.isFinite(control.valueAsNumber) || control.valueAsNumber < 0)) {
-      const start = unit.marchStart;
-      const previous = control.dataset.routeSeconds === 'departure'
-        ? start?.kind === 'time' ? start.seconds : 0
-        : activeVertex === undefined ? 0 : unit.path[activeVertex].wait ?? 0;
-      control.value = String(previous);
+    if (!unit) return;
+    const condition = getCondition(unit);
+    if (control instanceof HTMLInputElement && control.dataset.routeSeconds
+      && (!Number.isFinite(control.valueAsNumber) || control.valueAsNumber < 0)) {
+      const point = activeVertex === undefined ? undefined : unit.path[activeVertex];
+      const previous = control.dataset.routeSeconds === 'waypoint' ? point?.wait
+        : condition?.kind === 'time' ? condition.seconds : condition?.fallback;
+      control.value = String(previous ?? 0);
     }
-    if (!(control instanceof HTMLSelectElement) || control.id !== 'march-trigger' || !unit) return;
-    unit.marchStart = control.value ? { kind: 'contact', allyId: control.value } : { kind: 'time', seconds: 0 };
+    if (!(control instanceof HTMLSelectElement)) return;
+    if (control.id === 'march-trigger') {
+      if (control.value === 'arrival') pickingArrival = true;
+      else if (control.value === 'none') setCondition(unit, undefined);
+      else if (control.value === 'time') setCondition(unit, { kind: 'time', seconds: 0 });
+      else setCondition(unit, {
+        kind: 'contact', allyId: control.value.slice('contact:'.length),
+        fallback: condition?.kind !== 'time' ? condition?.fallback : undefined,
+      });
+    } else if (control.id === 'march-fallback' && condition && condition.kind !== 'time') {
+      setCondition(unit, { ...condition, fallback: control.value ? 10 : undefined });
+    } else return;
     commit();
-    routeControls.querySelector<HTMLSelectElement>('#march-trigger')?.focus({ preventScroll: true });
+    routeControls.querySelector<HTMLSelectElement>(`#${control.id}`)?.focus({ preventScroll: true });
   });
 
   const commit = () => {
@@ -248,10 +360,10 @@ function showSetup(): void {
   }
 
   routeEditor.addEventListener('pointerleave', (ev) => {
-    if (ev.pointerType !== 'touch') closeRouteEditor();
+    if (ev.pointerType !== 'touch' && !pickingArrival) closeRouteEditor();
   });
   document.addEventListener('pointerdown', (ev) => {
-    if (ev.target instanceof Node && !routeEditor.contains(ev.target)) closeRouteEditor();
+    if (ev.target instanceof Element && !routeEditor.contains(ev.target) && !ev.target.closest('#march-plan')) closeRouteEditor();
   }, { signal: setupListeners.signal });
 
   function draw(): void {
@@ -259,13 +371,13 @@ function showSetup(): void {
     const editing = editingUnit();
     const waypoint = drag?.kind === 'waypoint' ? drag : undefined;
     const editingPath = waypoint
-      ? editing?.path.map((point, index) => index === waypoint.index ? waypoint.point : point)
+      ? editing?.path.map((point, index) => index === waypoint.index ? { ...point, ...waypoint.point } : point)
       : editing?.path;
     const pathFor = (u: UnitSetup) => u === editing && editingPath ? editingPath : u.path;
     const draft = drag?.kind === 'draw' ? drag : undefined;
     for (const u of plan.army.units) drawUnitRanges(ctx, view, u.pos, fieldLines);
     for (const u of plan.army.units) {
-      if (fieldLines.route || u === editing) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
+      if (fieldLines.route || u === editing || pickingArrival) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
     }
     if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333333');
     for (const u of plan.army.units) {
@@ -279,6 +391,7 @@ function showSetup(): void {
       ctx.save();
       ctx.strokeStyle = orderColor(editing.id);
       ctx.lineWidth = 2;
+      ctx.font = 'bold 11px sans-serif';
       for (const [index, point] of editingPath.entries()) {
         const endpoint = index === editingPath.length - 1;
         if (endpoint && draft?.end) continue;
@@ -288,6 +401,48 @@ function showSetup(): void {
         ctx.arc(p.x, p.y, endpoint ? 4 : 6, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+        if (point.name?.trim()) {
+          ctx.fillStyle = '#222';
+          ctx.fillText(point.name, p.x + 10, p.y - 5);
+        }
+      }
+      ctx.restore();
+    }
+    const linked = editing && getCondition(editing);
+    if (linked?.kind === 'arrival' && !pickingArrival) {
+      const ally = plan.army.units.find((unit) => unit.id === linked.allyId);
+      const index = ally?.path.findIndex((point) => point.id === linked.waypointId) ?? -1;
+      if (ally && index >= 0) {
+        const { x, y } = view.toScreen(ally.path[index]);
+        ctx.save();
+        ctx.strokeStyle = orderColor(ally.id);
+        ctx.fillStyle = '#222';
+        ctx.lineWidth = 2;
+        ctx.font = 'bold 11px sans-serif';
+        ctx.beginPath();
+        ctx.arc(x, y, 9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillText(waypointLabel(ally.path[index], index), x + 12, y - 6);
+        ctx.restore();
+      }
+    }
+    if (pickingArrival) {
+      ctx.save();
+      ctx.font = 'bold 11px sans-serif';
+      ctx.lineWidth = 2;
+      for (const ally of plan.army.units) {
+        if (ally === editing) continue;
+        for (const [index, point] of ally.path.entries()) {
+          const { x, y } = view.toScreen(point);
+          ctx.strokeStyle = orderColor(ally.id);
+          ctx.fillStyle = '#fff';
+          ctx.beginPath();
+          ctx.arc(x, y, 7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#222';
+          ctx.fillText(waypointLabel(point, index), x + 10, y - 5);
+        }
       }
       ctx.restore();
     }
@@ -300,7 +455,9 @@ function showSetup(): void {
       ctx.setLineDash([]);
     }
     const placing = mode.kind === 'draw' && mode.placing;
-    hint.textContent = placing
+    hint.textContent = pickingArrival
+      ? '合図にしたい味方の丸印をタップします。'
+      : placing
       ? '線の行き先をタップするか、ドラッグして指定します。'
       : editing
         ? '線の途中をタップして頂点を追加。丸印はドラッグで移動、タップで選択。変更は自動で保存されます。'
@@ -431,9 +588,37 @@ function showSetup(): void {
     else exitRouteEditor();
   }
 
+  function pickArrival(p: Vec): void {
+    const editing = editingUnit();
+    if (!editing) return;
+    let match: { unit: UnitSetup; point: MarchWaypoint } | undefined;
+    let nearest = Infinity;
+    for (const unit of plan.army.units) {
+      if (unit === editing) continue;
+      const index = waypointAt(unit, p);
+      if (index === undefined) continue;
+      const point = unit.path[index];
+      const distance = dist(p, point);
+      if (distance < nearest) {
+        match = { unit, point };
+        nearest = distance;
+      }
+    }
+    if (!match) return;
+    match.point.id ??= Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join('-');
+    const current = getCondition(editing);
+    setCondition(editing, {
+      kind: 'arrival', allyId: match.unit.id, waypointId: match.point.id,
+      fallback: current?.kind !== 'time' ? current?.fallback : undefined,
+    });
+    pickingArrival = false;
+    commit();
+  }
+
   canvas.addEventListener('pointerdown', (ev) => {
     if (!ev.isPrimary || ev.button !== 0) return;
     canvas.setPointerCapture(ev.pointerId);
+    if (pickingArrival) return;
     const p = fieldPoint(ev);
     const editing = editingUnit();
     if (editing) {
@@ -488,8 +673,13 @@ function showSetup(): void {
     draw();
   });
   canvas.addEventListener('pointerup', (ev) => {
-    if (!ev.isPrimary || !drag) return;
+    if (!ev.isPrimary) return;
     const p = fieldPoint(ev);
+    if (pickingArrival) {
+      pickArrival(p);
+      return;
+    }
+    if (!drag) return;
     if (drag.kind === 'move' && drag.route && dist(drag.last, p) <= fieldDistance(8)) {
       editRoute(drag.route);
     } else if (drag.kind === 'box' && drag.route && dist(drag.from, p) <= fieldDistance(8)) {
@@ -538,6 +728,7 @@ function showSetup(): void {
 
   function renderPanel(): void {
     renderRouteControls();
+    renderMarchPlan();
     const count = (t: UnitType) => plan.army.units.filter((u) => u.type === t).length;
     const selCount = selected.size;
     const units = plan.army.units;
@@ -682,6 +873,16 @@ function showBattle(): void {
     ...setup.player.units.map((unit, index) => [`P:${unit.id}`, unitLabel(unit, index)] as const),
     ...setup.enemy.units.map((unit, index) => [`E:${unit.id}`, `敵 ${unitLabel(unit, index)}`] as const),
   ]);
+  const battlePlaces = new Map<string, Map<string, string>>();
+  for (const [prefix, army] of [['P:', setup.player], ['E:', setup.enemy]] as const) {
+    for (const unit of army.units) {
+      const names = new Map<string, string>();
+      unit.path.forEach((point, index) => {
+        if (point.id) names.set(point.id, waypointLabel(point, index));
+      });
+      battlePlaces.set(prefix + unit.id, names);
+    }
+  }
   let result = runBattle(setup, cfg);
   let fingerprint = JSON.stringify(result);
   let rerunNote = '';
@@ -769,10 +970,17 @@ function showBattle(): void {
     for (const unit of f.units) {
       const wait = unit.marchWait;
       if (!wait) continue;
-      const reason = wait.kind === 'contact'
-        ? `${unitNames.get(wait.allyId)}の接敵を待機中`
-        : `${wait.kind === 'departure' ? '出発' : '再出発'}まであと ${wait.remaining.toFixed(2)} 秒`;
-      waits.push(`<li>${unitNames.get(unit.id)}　${reason}</li>`);
+      let reason: string;
+      if ('remaining' in wait) {
+        reason = `${wait.kind === 'departure' ? '出発' : '再出発'}まであと ${wait.remaining.toFixed(2)} 秒`;
+      } else {
+        const ally = unitNames.get(wait.allyId) ?? '指定した味方';
+        const place = wait.kind === 'arrival' ? battlePlaces.get(wait.allyId)?.get(wait.waypointId) : undefined;
+        reason = wait.kind === 'contact' ? `${ally}の接敵を待機中`
+          : `${ally}の「${place ?? '削除された地点'}」到着を待機中`;
+        if (wait.fallbackRemaining !== undefined) reason += `（合図なしならあと ${wait.fallbackRemaining.toFixed(2)} 秒）`;
+      }
+      waits.push(`<li>${unitNames.get(unit.id)}　${esc(reason)}</li>`);
     }
     marchWaits.hidden = waits.length === 0;
     marchWaits.innerHTML = waits.length ? `<h2>進軍待機中</h2><ul class="march-waits">${waits.join('')}</ul>` : '';

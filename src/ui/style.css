@@ -50,6 +50,9 @@ canvas {
   flex-wrap: wrap;
   gap: 6px;
 }
+.route-actions[hidden] {
+  display: none;
+}
 .route-timing {
   flex: 1 0 100%;
   display: flex;
@@ -57,11 +60,39 @@ canvas {
   flex-wrap: wrap;
   gap: 6px 12px;
 }
+.route-timing label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
 .route-timing input {
   width: 5em;
 }
+.route-timing input[type="text"] {
+  width: 10em;
+}
 .route-timing select {
   max-width: 100%;
+}
+.march-plan {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid #d4dfe5;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 13px;
+}
+.march-plan summary {
+  font-weight: bold;
+  cursor: pointer;
+}
+.march-plan ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+.march-plan li + li {
+  margin-top: 5px;
 }
 .march-waits {
   margin: 4px 0;

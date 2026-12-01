@@ -320,6 +320,47 @@ describe('段階1：戦闘コア', () => {
 });
 
 describe('進軍のタイミング', () => {
+  it('味方の到着を合図に出発し、自隊の頂点で待機してから次へ進む', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'horse', type: 'cavalry', pos: { x: 1, y: 2 }, path: [{ x: 1, y: 3, id: 'A' }] },
+        {
+          id: 'archer', type: 'archer', pos: { x: 3, y: 2 },
+          marchStart: { kind: 'arrival', allyId: 'horse', waypointId: 'A' },
+          path: [{ x: 3, y: 3, id: 'B', wait: 0.5 }, { x: 3, y: 4 }],
+        },
+        {
+          id: 'support', type: 'spear', pos: { x: 7, y: 2 },
+          path: [{ x: 7, y: 2.5, next: { kind: 'arrival', allyId: 'archer', waypointId: 'B' } }, { x: 7, y: 4 }],
+        },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 }, reaction: 'hold' }]),
+    };
+    const cfg = makeConfig({ speed: 1, timeLimit: 3 });
+    const result = runBattle(setup, cfg);
+    const at = (time: number, id: string) => result.frames[Math.round(time / cfg.dt)].units.find((u) => u.id === `P:${id}`)!;
+    expect(at(0.95, 'archer')).toMatchObject({ y: 2, marchWait: { kind: 'arrival', allyId: 'P:horse', waypointId: 'A' } });
+    expect(at(1, 'archer').y).toBe(2);
+    expect(at(1.05, 'archer').y).toBeCloseTo(2.05);
+    expect(at(1.95, 'support').marchWait).toMatchObject({ kind: 'arrival', waypointId: 'B' });
+    expect(at(2.05, 'support').y).toBeCloseTo(2.55);
+    expect(at(2.05, 'archer').marchWait?.kind).toBe('waypoint');
+    expect(at(2.55, 'archer').y).toBeCloseTo(3.05);
+
+    // 弓隊が先に到着済みでも、あとから到着した部隊は同じ合図で先へ進める。
+    setup.player.units[2].marchStart = { kind: 'time', seconds: 2 };
+    const late = runBattle(setup, cfg);
+    expect(late.frames[51].units[2].y).toBeCloseTo(2.55);
+
+    // 合図となる点を削除した場合も、指定の代替時刻までは待つ。
+    setup.player.units[0].path = [{ x: 1, y: 3 }];
+    setup.player.units[1].marchStart = { kind: 'arrival', allyId: 'horse', waypointId: 'A', fallback: 1.5 };
+    const fallback = runBattle(setup, cfg);
+    expect(fallback.frames[20].units[1]).toMatchObject({ y: 2, marchWait: { kind: 'arrival', fallbackRemaining: 0.5 } });
+    expect(fallback.frames[30].units[1].y).toBe(2);
+    expect(fallback.frames[31].units[1].y).toBeCloseTo(2.05);
+  });
+
   it('指定秒から進み、指定した頂点に到着してから待つ', () => {
     const result = runBattle({
       player: soloArmy([{

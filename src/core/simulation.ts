@@ -100,6 +100,7 @@ export class Simulation {
   /** 接敵の開始ステップ（キー：両部隊の内部ID） */
   private contactStart = new Map<string, number>();
   private readonly contacted = new Set<string>();
+  private readonly waypointArrivals = new Map<string, Set<string>>();
   private ripples: RippleSignal[] = [];
   private readonly stepMovement = new Map<UnitState, MovementSegment[]>();
   private readonly goals: Record<Side, Vec>;
@@ -356,25 +357,39 @@ export class Simulation {
 
   private marchWait(u: UnitState, time: number): MarchWait | undefined {
     if (u.pathIdx >= u.path.length) return undefined;
-    const start = u.marchStart;
-    if (start?.kind === 'time' && time + EPS < start.seconds) {
-      return { kind: 'departure', remaining: start.seconds - time };
-    }
-    if (start?.kind === 'contact' && !this.contacted.has(qualify(u.side, start.allyId))) {
-      return { kind: 'contact', allyId: qualify(u.side, start.allyId) };
-    }
+    const departure = this.conditionWait(u, u.marchStart, time, 'departure');
+    if (departure) return departure;
     if (time + EPS < u.resumeAt) return { kind: 'waypoint', remaining: u.resumeAt - time };
-    return undefined;
+    return this.conditionWait(u, u.path[u.pathIdx - 1]?.next, time, 'waypoint');
+  }
+
+  private conditionWait(u: UnitState, condition: MarchStart | undefined, time: number, stage: 'departure' | 'waypoint'): MarchWait | undefined {
+    if (!condition) return undefined;
+    if (condition.kind === 'time') {
+      return time + EPS < condition.seconds ? { kind: stage, remaining: condition.seconds - time } : undefined;
+    }
+    const allyId = qualify(u.side, condition.allyId);
+    const released = condition.kind === 'contact'
+      ? this.contacted.has(allyId)
+      : this.waypointArrivals.get(allyId)?.has(condition.waypointId);
+    if (released || (condition.fallback !== undefined && time + EPS >= condition.fallback)) return undefined;
+    const fallbackRemaining = condition.fallback === undefined ? undefined : condition.fallback - time;
+    return condition.kind === 'contact'
+      ? { kind: 'contact', allyId, fallbackRemaining }
+      : { kind: 'arrival', allyId, waypointId: condition.waypointId, fallbackRemaining };
   }
 
   private nextPathPoint(u: UnitState, time: number): Vec | undefined {
     if (this.marchWait(u, time)) return undefined;
     while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) {
-      const wait = u.path[u.pathIdx++].wait ?? 0;
-      if (wait > EPS && u.pathIdx < u.path.length) {
-        u.resumeAt = time + wait;
-        return undefined;
+      const point = u.path[u.pathIdx++];
+      if (point.id) {
+        let reached = this.waypointArrivals.get(u.id);
+        if (!reached) this.waypointArrivals.set(u.id, reached = new Set());
+        reached.add(point.id);
       }
+      u.resumeAt = time + (point.wait ?? 0);
+      if (this.marchWait(u, time)) return undefined;
     }
     return u.path[u.pathIdx];
   }
