@@ -2,7 +2,7 @@ import './style.css';
 import { EPS } from '../core/config';
 import { add, dist, initialHeading, sub } from '../core/geometry';
 import { runBattle } from '../core/simulation';
-import type { Frame, MarchSignal, MarchStart, MarchWaypoint, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
+import type { Frame, MarchStart, MarchWaypoint, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
 import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, unitBodyContains, VIEW, View } from './render';
@@ -77,6 +77,7 @@ function showSetup(): void {
   let deletedRoute: { unit: UnitSetup; path: MarchWaypoint[]; start?: MarchStart } | undefined;
   let activeVertex: number | undefined;
   let pickingArrival = false;
+  let arrivalOptions: { unit: UnitSetup; index: number }[] = [];
   const setupListeners = new AbortController();
   let errors: string[] = [];
 
@@ -136,6 +137,7 @@ function showSetup(): void {
     mode = { kind: 'select' };
     activeVertex = undefined;
     pickingArrival = false;
+    arrivalOptions = [];
   }
 
   function updateRoute(unit: UnitSetup, path: MarchWaypoint[]): void {
@@ -145,7 +147,14 @@ function showSetup(): void {
 
   function timingControls(unit: UnitSetup): string {
     if (mode.kind !== 'draw' || mode.placing || !unit.path.length) return '';
-    if (pickingArrival) return '<div class="route-timing">合図にする味方の丸印を盤面で選択 <button type="button" data-route-action="cancel-pick">取り消す</button></div>';
+    if (pickingArrival) {
+      return `<div class="route-timing">
+        ${arrivalOptions.length ? '重なった地点から合図を選択' : '合図にする味方の丸印を盤面で選択'}
+        ${arrivalOptions.map(({ unit: ally, index }, choice) => `<button type="button" data-arrival-choice="${choice}">
+          ${unitLabel(ally, plan.army.units.indexOf(ally))}・${esc(waypointLabel(ally.path[index], index))}</button>`).join('')}
+        <button type="button" data-route-action="cancel-pick">取り消す</button>
+      </div>`;
+    }
     const point = activeVertex === undefined ? undefined : unit.path[activeVertex];
     const name = point ? `<label class="route-timing">地点名 <input type="text" id="waypoint-name" maxlength="20"
       placeholder="頂点 ${(activeVertex ?? 0) + 1}" value="${esc(point.name ?? '')}"></label>` : '';
@@ -263,11 +272,18 @@ function showSetup(): void {
   }
 
   routeControls.addEventListener('click', (ev) => {
+    const choice = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-arrival-choice]')?.dataset.arrivalChoice;
+    if (pickingArrival && choice !== undefined) {
+      const option = arrivalOptions[Number(choice)];
+      if (option) chooseArrival(option);
+      return;
+    }
     const action = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-route-action]')?.dataset.routeAction;
     const unit = routeUnit();
     if (!unit || !action) return;
     if (action === 'pick' || action === 'cancel-pick') {
       pickingArrival = action === 'pick';
+      arrivalOptions = [];
       renderRouteControls();
       draw();
       return;
@@ -591,27 +607,27 @@ function showSetup(): void {
   function pickArrival(p: Vec): void {
     const editing = editingUnit();
     if (!editing) return;
-    let match: { unit: UnitSetup; point: MarchWaypoint } | undefined;
-    let nearest = Infinity;
-    for (const unit of plan.army.units) {
-      if (unit === editing) continue;
+    arrivalOptions = plan.army.units.flatMap((unit) => {
+      if (unit === editing) return [];
       const index = waypointAt(unit, p);
-      if (index === undefined) continue;
-      const point = unit.path[index];
-      const distance = dist(p, point);
-      if (distance < nearest) {
-        match = { unit, point };
-        nearest = distance;
-      }
-    }
-    if (!match) return;
-    match.point.id ??= Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join('-');
+      return index === undefined ? [] : [{ unit, index }];
+    });
+    if (arrivalOptions.length === 1) chooseArrival(arrivalOptions[0]);
+    else renderRouteControls();
+  }
+
+  function chooseArrival(option: { unit: UnitSetup; index: number }): void {
+    const editing = editingUnit();
+    if (!editing) return;
+    const point = option.unit.path[option.index];
+    point.id ??= Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join('-');
     const current = getCondition(editing);
     setCondition(editing, {
-      kind: 'arrival', allyId: match.unit.id, waypointId: match.point.id,
+      kind: 'arrival', allyId: option.unit.id, waypointId: point.id,
       fallback: current?.kind !== 'time' ? current?.fallback : undefined,
     });
     pickingArrival = false;
+    arrivalOptions = [];
     commit();
   }
 

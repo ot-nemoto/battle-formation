@@ -100,7 +100,7 @@ export class Simulation {
   /** 接敵の開始ステップ（キー：両部隊の内部ID） */
   private contactStart = new Map<string, number>();
   private readonly contacted = new Set<string>();
-  private readonly waypointArrivals = new Map<string, Set<string>>();
+  private readonly waypointArrivals = new Map<string, Map<string, number>>();
   private ripples: RippleSignal[] = [];
   private readonly stepMovement = new Map<UnitState, MovementSegment[]>();
   private readonly goals: Record<Side, Vec>;
@@ -369,9 +369,10 @@ export class Simulation {
       return time + EPS < condition.seconds ? { kind: stage, remaining: condition.seconds - time } : undefined;
     }
     const allyId = qualify(u.side, condition.allyId);
+    const arrival = condition.kind === 'arrival' ? this.waypointArrivals.get(allyId)?.get(condition.waypointId) : undefined;
     const released = condition.kind === 'contact'
       ? this.contacted.has(allyId)
-      : this.waypointArrivals.get(allyId)?.has(condition.waypointId);
+      : arrival !== undefined && arrival <= time + EPS;
     if (released || (condition.fallback !== undefined && time + EPS >= condition.fallback)) return undefined;
     const fallbackRemaining = condition.fallback === undefined ? undefined : condition.fallback - time;
     return condition.kind === 'contact'
@@ -385,8 +386,8 @@ export class Simulation {
       const point = u.path[u.pathIdx++];
       if (point.id) {
         let reached = this.waypointArrivals.get(u.id);
-        if (!reached) this.waypointArrivals.set(u.id, reached = new Set());
-        reached.add(point.id);
+        if (!reached) this.waypointArrivals.set(u.id, reached = new Map());
+        if (!reached.has(point.id)) reached.set(point.id, time);
       }
       u.resumeAt = time + (point.wait ?? 0);
       if (this.marchWait(u, time)) return undefined;
@@ -439,6 +440,8 @@ export class Simulation {
         if (reachedWaypoint) blocked.delete(unit);
         if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
         if (reachedWaypoint) {
+          // このステップ中に成立した合図には、次のステップから従う。
+          if (unit.path.slice(waypoint, unit.pathIdx).some((point) => this.conditionWait(unit, point.next, this.time, 'waypoint'))) continue;
           // 狼煙はこのステップの移動を記録した後、次の反応判定でまとめて確認する。
           this.updateReaction(unit, endTime, false);
           if (unit.target) continue;
@@ -514,8 +517,12 @@ export class Simulation {
 
     if (!unit.target && dist(destination, blocker.pos) < clearance - EPS) {
       // 味方に重なる途中の点は飛ばす。終点がふさがれた場合は空くまで待つ。
-      let next = unit.pathIdx + 1;
-      while (next < unit.path.length && dist(unit.path[next], blocker.pos) < clearance - EPS) next++;
+      let next = unit.pathIdx;
+      while (next < unit.path.length && dist(unit.path[next], blocker.pos) < clearance - EPS) {
+        const point = unit.path[next];
+        if (point.id || point.next || (point.wait ?? 0) > EPS) return;
+        next++;
+      }
       if (next === unit.path.length) return;
       unit.pathIdx = next;
       destination = unit.path[next];

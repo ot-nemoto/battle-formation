@@ -320,6 +320,45 @@ describe('段階1：戦闘コア', () => {
 });
 
 describe('進軍のタイミング', () => {
+  it('時刻や味方の到着が成立するステップの残り移動量を使わない', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'ally', type: 'cavalry', pos: { x: 7, y: 2 }, path: [{ x: 7, y: 2.03, id: 'A' }] },
+        { id: 'timed', type: 'spear', pos: { x: 1, y: 2 },
+          path: [{ x: 1, y: 2.02, next: { kind: 'time', seconds: 0.05 } }, { x: 1, y: 4 }] },
+        { id: 'signalled', type: 'archer', pos: { x: 3, y: 2 },
+          path: [{ x: 3, y: 2.02, next: { kind: 'arrival', allyId: 'ally', waypointId: 'A' } }, { x: 3, y: 4 }] },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 }, reaction: 'hold' }]),
+    };
+    const cfg = makeConfig({ speed: 1, timeLimit: 0.2 });
+    for (const units of [setup.player.units, [...setup.player.units].reverse()]) {
+      const result = runBattle({ ...setup, player: { units } }, cfg);
+      for (const id of ['P:timed', 'P:signalled']) {
+        expect(result.frames[1].units.find((unit) => unit.id === id)?.y).toBeCloseTo(2.02);
+        expect(result.frames[2].units.find((unit) => unit.id === id)?.y).toBeCloseTo(2.07);
+      }
+    }
+  });
+
+  it('味方にふさがれた頂点に待機や合図の設定がある間は飛ばさない', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'block', type: 'spear', pos: { x: 2, y: 3 }, reaction: 'hold' },
+        { id: 'march', type: 'spear', pos: { x: 2, y: 1 }, reaction: 'hold',
+          path: [{ x: 2, y: 3 }, { x: 2, y: 3.2 }, { x: 3, y: 4 }] },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 }, reaction: 'hold' }]),
+    };
+    const cfg = makeConfig({ speed: 1, timeLimit: 5 });
+    expect(runBattle(setup, cfg).frames.at(-1)?.units[1].y).toBeCloseTo(4);
+    for (const condition of [{ wait: 5 }, { id: 'A' }, { next: { kind: 'time', seconds: 10 } } ] as const) {
+      // 条件付きの点が飛ばされる並びの途中にある場合も待つ。
+      setup.player.units[1].path[1] = { x: 2, y: 3.2, ...condition };
+      expect(runBattle(setup, cfg).frames.at(-1)?.units[1].y).toBeLessThan(3);
+    }
+  });
+
   it('味方の到着を合図に出発し、自隊の頂点で待機してから次へ進む', () => {
     const setup: BattleSetup = {
       player: soloArmy([
