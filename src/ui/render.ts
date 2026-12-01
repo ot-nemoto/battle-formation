@@ -235,14 +235,19 @@ export function drawUnitRanges(
 }
 
 /** 部隊の配置位置から各経由点をたどる矢印。 */
-export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec, path: Vec[], color: string): void {
+export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec, path: Vec[], color: string, widthScale = 1): void {
   if (path.length === 0) return;
   const origin = view.toScreen(start);
   const points = [origin];
+  let routeLength = 0;
   for (const point of path) {
     const next = view.toScreen(point);
     const previous = points[points.length - 1];
-    if (Math.hypot(next.x - previous.x, next.y - previous.y) >= 0.01) points.push(next);
+    const distance = Math.hypot(next.x - previous.x, next.y - previous.y);
+    if (distance >= 0.01) {
+      points.push(next);
+      routeLength += distance;
+    }
   }
   if (points.length < 2) return;
 
@@ -250,23 +255,27 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
   const previous = points[points.length - 2];
   const dx = end.x - previous.x, dy = end.y - previous.y;
   const length = Math.hypot(dx, dy);
-  const size = Math.min(1, length / 24);
+  const headDepth = Math.min(1, length / 24);
+  const widthFactor = Math.min(1, routeLength / 24) * widthScale;
   const stem = new Path2D();
   stem.moveTo(origin.x, origin.y);
   for (const point of points.slice(1, -1)) stem.lineTo(point.x, point.y);
   // 矢じりの内側まで軸を伸ばし、両者の塗りをつなげる。
-  stem.lineTo(end.x - dx * (16 * size / length), end.y - dy * (16 * size / length));
+  stem.lineTo(end.x - dx * (16 * headDepth / length), end.y - dy * (16 * headDepth / length));
 
   const rgb = Number.parseInt(color.slice(1), 16);
   const tint = [16, 8, 0].map((shift) => Math.round(255 * 0.83 + ((rgb >> shift) & 255) * 0.17));
   const paint = (paintColor: string, width: number, tip: number, base: number, halfHeight: number) => {
     ctx.strokeStyle = ctx.fillStyle = paintColor;
-    ctx.lineWidth = width * size;
+    ctx.lineWidth = width * widthFactor;
     ctx.stroke(stem);
+    ctx.beginPath();
+    ctx.arc(origin.x, origin.y, ctx.lineWidth / 2, 0, 2 * Math.PI);
+    ctx.fill();
     ctx.save();
     ctx.translate(end.x, end.y);
     ctx.rotate(Math.atan2(dy, dx));
-    ctx.scale(size, size);
+    ctx.scale(headDepth, widthFactor);
     ctx.beginPath();
     ctx.moveTo(tip, 0);
     ctx.lineTo(base, -halfHeight);
@@ -277,7 +286,8 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
   };
 
   ctx.save();
-  ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
   paint(color, 11, 0, -20, 11);
   paint(`rgb(${tint.join(', ')})`, 7, -4, -18, 7.6);
   ctx.restore();

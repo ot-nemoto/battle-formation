@@ -455,7 +455,8 @@ function showBattle(): void {
     const f = frameAt(playT);
     drawField(ctx, view, ['player', 'enemy']);
     if (fieldLines.enemyRoute) {
-      for (const u of setup.enemy.units) drawArrow(ctx, view, u.pos, u.path, MARCH_ROUTE_COLOR.enemy);
+      // 重なる区間でも、味方の矢印の両脇に敵の枠線が見える太さで描く。
+      for (const u of setup.enemy.units) drawArrow(ctx, view, u.pos, u.path, MARCH_ROUTE_COLOR.enemy, 1.45);
     }
     if (fieldLines.route) {
       for (const u of setup.player.units) drawArrow(ctx, view, u.pos, u.path, MARCH_ROUTE_COLOR.player);
