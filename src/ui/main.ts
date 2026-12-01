@@ -66,7 +66,11 @@ function orderColor(unitId: string): string {
 function showSetup(): void {
   const cfg = configFor(plan);
   const view = new View(cfg);
-  const selected = new Set<string>();
+  const selected = new Set(plan.army.units.slice(0, 1).map((unit) => unit.id));
+  const setupTabs = { orders: '部隊指示', plan: '作戦一覧', match: '対戦設定' };
+  type SetupTab = keyof typeof setupTabs;
+  const tabKeys = Object.keys(setupTabs) as SetupTab[];
+  let activeTab: SetupTab = 'orders';
   let mode: { kind: 'select' } | { kind: 'draw'; unitId: string; placing: boolean } = { kind: 'select' };
   let drag:
     | null
@@ -84,26 +88,57 @@ function showSetup(): void {
   app.innerHTML = `
     <h1>自動配置戦略ゲーム（試作）— 設定</h1>
     ${RULES_LINK}
-    <div class="layout">
+    <div class="layout setup-layout" id="route-editor">
       <div class="setup-board" style="width:${view.size}px">
         ${fieldLineControls()}
-        <div id="route-editor">
-          <canvas id="field"></canvas>
-          <div id="route-controls" class="route-controls" role="group" aria-label="進軍経路"></div>
-          <p class="hint" id="hint"></p>
-        </div>
-        <details id="march-plan" class="march-plan" open>
-          <summary>作戦一覧</summary>
-          <div id="march-plan-items"></div>
-        </details>
+        <canvas id="field"></canvas>
+        <p class="hint" id="hint"></p>
         <p class="hint">${fieldLegend(cfg)}　色の点と矢印は各部隊の進軍ルート</p>
       </div>
-      <div class="panel" id="panel"></div>
+      <div class="panel" id="panel">
+        <section class="unit-panel">
+          <h2>部隊ごとの指示</h2>
+          <div class="setup-tabs" role="tablist" aria-label="対戦準備">
+            ${tabKeys.map((key) => `<button type="button" role="tab" id="tab-${key}" data-setup-tab="${key}"
+              aria-controls="setup-${key}">${setupTabs[key]}</button>`).join('')}
+          </div>
+          <div id="setup-orders" role="tabpanel" aria-labelledby="tab-orders">
+            <div id="unit-controls"></div>
+            <div id="route-controls" class="route-controls" role="group" aria-label="進軍経路"></div>
+          </div>
+          <div id="setup-plan" role="tabpanel" aria-labelledby="tab-plan" hidden>
+            <div id="march-plan-items" class="march-plan"></div>
+          </div>
+          <div id="setup-match" class="match-settings" role="tabpanel" aria-labelledby="tab-match" hidden>
+            <label>敵プリセット
+              <select id="preset">${PRESETS.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
+            </label>
+            <label>ダメージ方式
+              <select id="dmg">
+                <option value="all">接敵中の全員へ</option>
+                <option value="single">1 部隊だけへ</option>
+              </select>
+            </label>
+            <div class="match-ripple">
+              <label for="ripple-radius">狼煙の最大半径</label>
+              <input type="range" id="ripple-radius" min="0" max="${cfg.fieldSize}" step="0.1">
+              <output id="ripple-radius-value" for="ripple-radius"></output>
+              <p class="small">0マスにすると狼煙を無効にできます。</p>
+            </div>
+          </div>
+          <div class="setup-actions">
+            <button type="button" id="start" class="primary">戦闘開始</button>
+            <button type="button" id="reset">初期状態に戻す</button>
+          </div>
+          <div id="setup-errors"></div>
+        </section>
+      </div>
     </div>`;
   const canvas = document.getElementById('field') as HTMLCanvasElement;
   const ctx = setupCanvas(canvas, view);
   canvas.style.height = '';
   const panel = document.getElementById('panel')!;
+  const unitControls = document.getElementById('unit-controls')!;
   const routeEditor = document.getElementById('route-editor')!;
   const routeControls = document.getElementById('route-controls')!;
   const hint = document.getElementById('hint')!;
@@ -125,6 +160,7 @@ function showSetup(): void {
     drag = null;
     selected.clear();
     selected.add(unit.id);
+    activeTab = 'orders';
     exitRouteEditor();
   }
 
@@ -244,14 +280,14 @@ function showSetup(): void {
     activeVertex = index >= 0 ? index : undefined;
     renderPanel();
     draw();
-    routeEditor.scrollIntoView({ block: 'nearest' });
+    routeControls.scrollIntoView({ block: 'nearest' });
     routeControls.querySelector<HTMLElement>('select, input')?.focus({ preventScroll: true });
   });
 
   function renderRouteControls(): void {
     const unit = routeUnit();
     if (!unit) {
-      routeControls.textContent = '部隊をタップして経路を描く。矢印をタップして編集。';
+      routeControls.textContent = '部隊を1つ選ぶと進軍経路を編集できます。';
       return;
     }
     const editing = mode.kind === 'draw';
@@ -379,7 +415,7 @@ function showSetup(): void {
     if (ev.pointerType !== 'touch' && !pickingArrival) closeRouteEditor();
   });
   document.addEventListener('pointerdown', (ev) => {
-    if (ev.target instanceof Element && !routeEditor.contains(ev.target) && !ev.target.closest('#march-plan')) closeRouteEditor();
+    if (ev.target instanceof Node && !routeEditor.contains(ev.target)) closeRouteEditor();
   }, { signal: setupListeners.signal });
 
   function draw(): void {
@@ -654,6 +690,7 @@ function showSetup(): void {
     const u = unitAt(p);
     const route = ev.shiftKey ? undefined : tappableRoute(p, u);
     if (u) {
+      activeTab = 'orders';
       if (ev.shiftKey) {
         if (selected.has(u.id)) selected.delete(u.id);
         else selected.add(u.id);
@@ -705,6 +742,7 @@ function showSetup(): void {
       const y0 = Math.min(drag.from.y, drag.to.y), y1 = Math.max(drag.from.y, drag.to.y);
       for (const u of plan.army.units)
         if (u.pos.x >= x0 && u.pos.x <= x1 && u.pos.y >= y0 && u.pos.y <= y1) selected.add(u.id);
+      if (selected.size) activeTab = 'orders';
     } else if (drag.kind === 'draw' && mode.kind === 'draw') {
       const moved = drag.moved || dist(drag.from, p) > fieldDistance(8);
       if (mode.placing || moved) {
@@ -743,129 +781,131 @@ function showSetup(): void {
   });
 
   function renderPanel(): void {
+    for (const key of tabKeys) {
+      const active = activeTab === key;
+      const tab = panel.querySelector<HTMLButtonElement>(`#tab-${key}`)!;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      panel.querySelector<HTMLElement>(`#setup-${key}`)!.hidden = !active;
+    }
+    const unit = routeUnit();
+    unitControls.innerHTML = `
+      <div class="unit-grid" role="group" aria-label="部隊を選択">
+        ${plan.army.units.map((u, index) => `<button type="button" data-select-unit="${index}"
+          aria-pressed="${selected.has(u.id)}">
+          <span class="swatch" style="background:${orderColor(u.id)}"></span>
+          ${unitLabel(u, index)}</button>`).join('')}
+      </div>
+      ${unit ? `<div class="unit-properties">
+        <div><label for="unit-type">兵種</label> <select id="unit-type">
+          ${(Object.keys(TYPE_NAME) as UnitType[]).map((type) => `<option value="${type}"
+            ${unit.type === type ? 'selected' : ''}>${TYPE_NAME[type]}</option>`).join('')}
+        </select></div>
+        <div><label for="unit-reaction">索敵時の反応</label> <select id="unit-reaction">
+          ${(Object.keys(REACTION_LABEL) as Reaction[]).map((reaction) => `<option value="${reaction}"
+            ${unit.reaction === reaction ? 'selected' : ''}>${REACTION_LABEL[reaction]}</option>`).join('')}
+        </select></div>
+      </div>` : ''}`;
     renderRouteControls();
     renderMarchPlan();
-    const count = (t: UnitType) => plan.army.units.filter((u) => u.type === t).length;
-    const selCount = selected.size;
-    const units = plan.army.units;
-    panel.innerHTML = `
-      <section>
-        <h2>編制</h2>
-        <p>槍隊 ${count('spear')}／騎馬隊 ${count('cavalry')}／弓隊 ${count('archer')}（計 ${plan.army.units.length} 部隊・各 ${cfg.unitStrength.toLocaleString()} 人）</p>
-        <p class="small">相性：槍 &gt; 騎馬、騎馬 &gt; 弓、弓 &gt; 槍</p>
-        <div class="row">選択中の部隊を
-          ${(['spear', 'cavalry', 'archer'] as UnitType[]).map((t) => `<button data-type="${t}" ${selCount ? '' : 'disabled'}>${TYPE_NAME[t]}</button>`).join('')}
-          にする</div>
-      </section>
-      <section>
-        <h2>部隊ごとの指示</h2>
-        <div class="row">
-          <p class="small">選択中：${selCount} 部隊</p>
-          <button id="sel-all">全選択</button>
-        </div>
-        <table class="orders">
-          ${units
-            .map(
-              (u, i) => `
-            <tr class="${selected.has(u.id) ? 'active' : ''}">
-              <td><span class="swatch" style="background:${orderColor(u.id)}"></span></td>
-              <td><button data-select-unit="${i}">${i + 1} ${TYPE_NAME[u.type]}</button></td>
-              <td>反応
-                <select data-reaction="${i}" aria-label="${i + 1} ${TYPE_NAME[u.type]}の反応">
-                  ${(['advance', 'hold', 'retreat'] as Reaction[]).map((r) => `<option value="${r}" ${u.reaction === r ? 'selected' : ''}>${REACTION_LABEL[r]}</option>`).join('')}
-                </select></td>
-            </tr>`,
-            )
-            .join('')}
-        </table>
-        <p class="small">索敵時は部隊ごとに反応します。矢印のない部隊は敵が見えない間、その場で待機します。</p>
-      </section>
-      <section>
-        <h2>対戦設定</h2>
-        <div class="row">敵プリセット
-          <select id="preset">${PRESETS.map((p) => `<option value="${p.id}" ${plan.presetId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
-        </div>
-        <p class="small">敵の配置は戦闘開始まで表示されません。</p>
-        <div class="row">ダメージ方式
-          <select id="dmg">
-            <option value="all" ${plan.damageMode === 'all' ? 'selected' : ''}>接敵中の全員へ</option>
-            <option value="single" ${plan.damageMode === 'single' ? 'selected' : ''}>1 部隊だけへ</option>
-          </select>
-        </div>
-        <div class="row">
-          <label for="ripple-radius">狼煙の最大半径</label>
-          <input type="range" id="ripple-radius" min="0" max="${cfg.fieldSize}" step="0.1" value="${configFor(plan).battleRippleRadius}">
-          <output id="ripple-radius-value" for="ripple-radius">${configFor(plan).battleRippleRadius} マス</output>
-        </div>
-        <p class="small">狼煙が届くと部隊ごとの指示に従います。未完了の進軍矢印を優先します。0マスで狼煙を無効にします。</p>
-      </section>
-      <section>
-        <button id="start" class="primary">戦闘開始</button>
-        <button id="reset">初期状態に戻す</button>
-        ${errors.length ? `<ul class="errors">${errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}
-      </section>`;
-
-    panel.querySelectorAll<HTMLButtonElement>('[data-type]').forEach((b) =>
-      b.addEventListener('click', () => {
-        for (const u of plan.army.units) if (selected.has(u.id)) u.type = b.dataset.type as UnitType;
-        commit();
-      }),
-    );
-    panel.querySelector('#sel-all')!.addEventListener('click', () => {
-      exitRouteEditor();
-      drag = null;
-      units.forEach((u) => selected.add(u.id));
-      commit();
-    });
-    panel.querySelectorAll<HTMLButtonElement>('[data-select-unit]').forEach((b) =>
-      b.addEventListener('click', () => {
-        selectUnit(units[Number(b.dataset.selectUnit)]);
-        renderPanel();
-        draw();
-        routeControls.querySelector('button')?.focus({ preventScroll: true });
-      }),
-    );
-    panel.querySelectorAll<HTMLSelectElement>('[data-reaction]').forEach((s) =>
-      s.addEventListener('change', () => {
-        units[Number(s.dataset.reaction)].reaction = s.value as Reaction;
-        commit();
-      }),
-    );
-    panel.querySelector<HTMLSelectElement>('#preset')!.addEventListener('change', (e) => {
-      plan.presetId = (e.target as HTMLSelectElement).value;
-      commit();
-    });
-    panel.querySelector<HTMLSelectElement>('#dmg')!.addEventListener('change', (e) => {
-      plan.damageMode = (e.target as HTMLSelectElement).value as PlayerPlan['damageMode'];
-      commit();
-    });
-    const rippleRadius = panel.querySelector<HTMLInputElement>('#ripple-radius')!;
-    const rippleValue = panel.querySelector<HTMLOutputElement>('#ripple-radius-value')!;
-    rippleRadius.addEventListener('input', () => {
-      plan.battleRippleRadius = rippleRadius.valueAsNumber;
-      rippleValue.value = `${rippleRadius.value} マス`;
-    });
-    rippleRadius.addEventListener('change', () => savePlan(plan));
-    panel.querySelector('#start')!.addEventListener('click', () => {
-      errors = validateArmyForMatch(plan.army, 'player', configFor(plan));
-      if (errors.length) {
-        renderPanel();
-        return;
-      }
-      savePlan(plan);
-      setupListeners.abort();
-      showBattle();
-    });
-    panel.querySelector('#reset')!.addEventListener('click', () => {
-      if (!confirm('編制・配置・指示を初期状態に戻しますか？')) return;
-      plan = defaultPlan();
-      selected.clear();
-      exitRouteEditor();
-      drag = null;
-      deletedRoute = undefined;
-      commit();
-    });
+    panel.querySelector('#setup-errors')!.innerHTML = errors.length
+      ? `<ul class="errors">${errors.map((error) => `<li>${esc(error)}</li>`).join('')}</ul>`
+      : '';
   }
+
+  function switchTab(tab: SetupTab): void {
+    activeTab = tab;
+    if (tab !== 'orders') {
+      drag = null;
+      exitRouteEditor();
+    }
+    renderPanel();
+    draw();
+    panel.querySelector<HTMLButtonElement>(`#tab-${tab}`)?.focus({ preventScroll: true });
+  }
+
+  const tablist = panel.querySelector('[role="tablist"]')!;
+  tablist.addEventListener('click', (ev) => {
+    const tab = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-setup-tab]');
+    if (tab) switchTab(tab.dataset.setupTab as SetupTab);
+  });
+  tablist.addEventListener('keydown', (event) => {
+    const ev = event as KeyboardEvent;
+    const index = tabKeys.indexOf(activeTab);
+    let next: number;
+    switch (ev.key) {
+      case 'ArrowLeft': next = (index + tabKeys.length - 1) % tabKeys.length; break;
+      case 'ArrowRight': next = (index + 1) % tabKeys.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = tabKeys.length - 1; break;
+      default: return;
+    }
+    ev.preventDefault();
+    switchTab(tabKeys[next]);
+  });
+
+  unitControls.addEventListener('click', (ev) => {
+    const button = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-select-unit]');
+    if (!button) return;
+    selectUnit(plan.army.units[Number(button.dataset.selectUnit)]);
+    renderPanel();
+    draw();
+    unitControls.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  });
+  unitControls.addEventListener('change', (ev) => {
+    const control = ev.target;
+    const unit = routeUnit();
+    if (!(control instanceof HTMLSelectElement) || !unit) return;
+    if (control.id === 'unit-type') unit.type = control.value as UnitType;
+    else if (control.id === 'unit-reaction') unit.reaction = control.value as Reaction;
+    else return;
+    commit();
+    unitControls.querySelector<HTMLSelectElement>(`#${control.id}`)?.focus({ preventScroll: true });
+  });
+
+  const preset = panel.querySelector<HTMLSelectElement>('#preset')!;
+  const damage = panel.querySelector<HTMLSelectElement>('#dmg')!;
+  const rippleRadius = panel.querySelector<HTMLInputElement>('#ripple-radius')!;
+  const rippleValue = panel.querySelector<HTMLOutputElement>('#ripple-radius-value')!;
+  function renderMatchSettings(): void {
+    preset.value = plan.presetId;
+    damage.value = plan.damageMode;
+    rippleRadius.value = String(configFor(plan).battleRippleRadius);
+    rippleValue.value = `${rippleRadius.value} マス`;
+  }
+  preset.addEventListener('change', () => {
+    plan.presetId = preset.value;
+    commit();
+  });
+  damage.addEventListener('change', () => {
+    plan.damageMode = damage.value as PlayerPlan['damageMode'];
+    commit();
+  });
+  rippleRadius.addEventListener('input', () => {
+    plan.battleRippleRadius = rippleRadius.valueAsNumber;
+    rippleValue.value = `${rippleRadius.value} マス`;
+  });
+  rippleRadius.addEventListener('change', () => savePlan(plan));
+
+  panel.querySelector('#start')!.addEventListener('click', () => {
+    errors = validateArmyForMatch(plan.army, 'player', configFor(plan));
+    if (errors.length) {
+      renderPanel();
+      return;
+    }
+    savePlan(plan);
+    setupListeners.abort();
+    showBattle();
+  });
+  panel.querySelector('#reset')!.addEventListener('click', () => {
+    if (!confirm('部隊の配置と指示、対戦設定を初期状態に戻しますか？')) return;
+    plan = defaultPlan();
+    selectUnit(plan.army.units[0]);
+    deletedRoute = undefined;
+    renderMatchSettings();
+    commit();
+  });
+  renderMatchSettings();
 
   renderPanel();
   draw();
