@@ -185,16 +185,17 @@ function showSetup(): void {
     if (action === 'edit' || action === 'add') {
       editRoute(unit, action === 'add' || unit.path.length === 0);
     } else if (action === 'delete' || (action === 'delete-vertex' && activeVertex !== undefined)) {
-      deletedRoute = { unit, path: unit.path, start: unit.marchStart };
+      deletedRoute = { unit, path: unit.path };
       unit.path = action === 'delete' ? [] : unit.path.filter((_, index) => index !== activeVertex);
       activeVertex = undefined;
       if (!unit.path.length) {
+        deletedRoute.start = unit.marchStart;
         delete unit.marchStart;
         selectUnit(unit);
       }
     } else if (action === 'undo' && deletedRoute?.unit === unit) {
       unit.path = deletedRoute.path;
-      unit.marchStart = deletedRoute.start;
+      if (deletedRoute.start) unit.marchStart = deletedRoute.start;
       deletedRoute = undefined;
       editRoute(unit);
     }
@@ -378,12 +379,20 @@ function showSetup(): void {
     return routeAt(p);
   }
 
-  function waypointAt(path: Vec[], p: Vec): number | undefined {
+  function waypointAt(unit: UnitSetup, p: Vec): number | undefined {
+    const { path } = unit;
     let nearest: number | undefined;
-    let distance = fieldDistance(14);
+    const hitRadius = fieldDistance(14);
+    let distance = hitRadius;
     const endpoint = path.length - 1;
     for (let index = endpoint; index >= 0; index--) {
-      const gap = dist(p, path[index]);
+      const point = path[index];
+      const gap = dist(p, point);
+      const before = dist(point, path[index - 1] ?? unit.pos);
+      const after = index < endpoint ? dist(point, path[index + 1]) : Infinity;
+      // 短い区間でも、隣の丸印との間に線をタップできる領域を残す。
+      const radius = Math.min(hitRadius, before > EPS ? before * 0.4 : Infinity, after > EPS ? after * 0.4 : Infinity);
+      if (gap >= radius) continue;
       // 終点と重なった中間点をつかんで離せるようにする。
       if (gap < distance || (gap === distance && nearest === endpoint)) {
         nearest = index;
@@ -429,7 +438,7 @@ function showSetup(): void {
     const editing = editingUnit();
     if (editing) {
       const placing = mode.kind === 'draw' && mode.placing;
-      const waypoint = placing ? undefined : waypointAt(editing.path, p);
+      const waypoint = placing ? undefined : waypointAt(editing, p);
       if (waypoint === undefined) {
         const anchor = editing.path.at(-1) ?? editing.pos;
         drag = { kind: 'draw', from: p, anchor, moved: false };
@@ -474,7 +483,7 @@ function showSetup(): void {
       drag.point = clampField(add(p, drag.offset));
     } else {
       drag.moved ||= dist(drag.from, p) > fieldDistance(8);
-      drag.end = drag.moved && mode.kind === 'draw' && mode.placing ? routeDestination(drag.anchor, p) : undefined;
+      drag.end = drag.moved ? routeDestination(drag.anchor, p) : undefined;
     }
     draw();
   });
@@ -492,7 +501,7 @@ function showSetup(): void {
         if (u.pos.x >= x0 && u.pos.x <= x1 && u.pos.y >= y0 && u.pos.y <= y1) selected.add(u.id);
     } else if (drag.kind === 'draw' && mode.kind === 'draw') {
       const moved = drag.moved || dist(drag.from, p) > fieldDistance(8);
-      if (mode.placing) {
+      if (mode.placing || moved) {
         const end = routeDestination(drag.anchor, p);
         const editing = editingUnit();
         if (end && editing) {
