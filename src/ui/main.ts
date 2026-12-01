@@ -1,11 +1,11 @@
 import './style.css';
 import { EPS } from '../core/config';
 import { dist, initialHeading } from '../core/geometry';
-import { runBattle, type BattleEvent } from '../core/simulation';
-import type { BattleResult, Frame, Reaction, Side, UnitType, Vec } from '../core/types';
+import { runBattle } from '../core/simulation';
+import type { Frame, Reaction, Side, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
-import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, View } from './render';
+import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, View } from './render';
 import { showRules } from './rules';
 import {
   configFor, defaultPlan, FIELD_LINE_KEYS, loadFieldLines, loadPlan, saveFieldLines, savePlan,
@@ -25,15 +25,16 @@ const FIELD_LINE_LABELS: Record<keyof FieldLineVisibility, string> = {
   movement: '味方の進入制限',
   combat: '戦闘範囲・交戦中',
   route: '進軍の矢印',
+  enemyRoute: '敵の進軍矢印',
   ripple: '狼煙の波紋',
 };
 
 function fieldLineControls(inBattle = false): string {
   return `<fieldset class="field-line-controls">
     <legend>表示する線</legend>
-    ${FIELD_LINE_KEYS.filter((key) => inBattle || key !== 'ripple').map((key) => `<label>
+    ${FIELD_LINE_KEYS.filter((key) => inBattle || (key !== 'ripple' && key !== 'enemyRoute')).map((key) => `<label>
       <input type="checkbox" name="field-line-${key}" ${fieldLines[key] ? 'checked' : ''}>
-      ${FIELD_LINE_LABELS[key]}
+      ${inBattle && key === 'route' ? '味方の進軍矢印' : FIELD_LINE_LABELS[key]}
     </label>`).join('')}
   </fieldset>`;
 }
@@ -109,7 +110,7 @@ function showSetup(): void {
     if (fieldLines.route) {
       for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id));
     }
-    if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333');
+    if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333333');
     for (const u of plan.army.units) {
       const path = u.path.length === 0 && u === editing && draft?.end ? [draft.end] : u.path;
       drawUnit(ctx, view, u.pos, initialHeading(u.pos, path, 'player'), 'player', u.type, cfg.unitStrength, {
@@ -384,13 +385,6 @@ function showSetup(): void {
 // ============================================================
 // 戦闘画面
 // ============================================================
-type FullResult = BattleResult & { events: BattleEvent[] };
-
-function simulate(): FullResult {
-  const cfg = configFor(plan);
-  return runBattle({ player: structuredClone(plan.army), enemy: getPreset(plan.presetId).army }, cfg);
-}
-
 const REASON_LABEL = { goal: '本陣到達', annihilation: '全滅', timeout: '時間切れ（残り総兵数で判定）' } as const;
 const WINNER_LABEL = { player: 'プレイヤーの勝利', enemy: '敵の勝利', draw: '引き分け' } as const;
 
@@ -400,7 +394,9 @@ const NORMAL_PLAYBACK_RATE = 0.65;
 function showBattle(): void {
   const cfg = configFor(plan);
   const view = new View(cfg);
-  let result = simulate();
+  const enemy = getPreset(plan.presetId);
+  const setup = { player: structuredClone(plan.army), enemy: enemy.army };
+  let result = runBattle(setup, cfg);
   let fingerprint = JSON.stringify(result);
   let rerunNote = '';
   let playT = 0;
@@ -417,10 +413,11 @@ function showBattle(): void {
         ${fieldLineControls(true)}
         <canvas id="field"></canvas>
         <p class="hint">${fieldLegend(cfg)}　橙の波紋＝狼煙、！＝危機を感知</p>
+        <p class="hint">予定経路の矢印は<span style="color:${MARCH_ROUTE_COLOR.player}">青が味方</span>、<span style="color:${MARCH_ROUTE_COLOR.enemy}">ピンクが敵</span></p>
       </div>
       <div class="panel">
         <section>
-          <p>敵：${esc(getPreset(plan.presetId).name)}／ダメージ方式：${plan.damageMode === 'all' ? '接敵中の全員へ' : '1 部隊だけへ'}</p>
+          <p>敵：${esc(enemy.name)}／ダメージ方式：${plan.damageMode === 'all' ? '接敵中の全員へ' : '1 部隊だけへ'}</p>
           <p class="clock" id="clock"></p>
           <table class="score" id="score"></table>
         </section>
@@ -457,9 +454,11 @@ function showBattle(): void {
   function render(): void {
     const f = frameAt(playT);
     drawField(ctx, view, ['player', 'enemy']);
+    if (fieldLines.enemyRoute) {
+      for (const u of setup.enemy.units) drawArrow(ctx, view, u.pos, u.path, MARCH_ROUTE_COLOR.enemy);
+    }
     if (fieldLines.route) {
-      // 自軍の矢印のみ表示
-      for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id) + '99');
+      for (const u of setup.player.units) drawArrow(ctx, view, u.pos, u.path, MARCH_ROUTE_COLOR.player);
     }
     if (fieldLines.ripple) {
       for (const ripple of f.ripples) drawBattleRipple(ctx, view, ripple);
@@ -522,7 +521,7 @@ function showBattle(): void {
     playing = false;
   });
   document.getElementById('rerun')!.addEventListener('click', () => {
-    result = simulate();
+    result = runBattle(setup, cfg);
     const fp = JSON.stringify(result);
     rerunNote = fp === fingerprint ? '再実行の結果は前回と完全に一致しました。' : '注意：前回と結果が異なります。';
     fingerprint = fp;

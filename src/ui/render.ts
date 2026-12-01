@@ -16,6 +16,7 @@ const ALERT_COLOR = '#a64b1c';
 const SIGHT_RANGE_COLOR = '#7177a8';
 const MOVEMENT_RANGE_COLOR = '#286c69';
 const SIDE_COLOR: Record<Side, string> = { player: '#2f6fd6', enemy: '#d0413b' };
+export const MARCH_ROUTE_COLOR: Record<Side, string> = { player: SIDE_COLOR.player, enemy: '#d64b79' };
 export const ORDER_COLORS = ['#ff8c1a', '#17b6c4', '#e0479e', '#7cc242', '#8a6cff', '#f25c54', '#3aa0ff', '#c9a227', '#4fd1a5', '#b07cf0'];
 
 /** 戦場座標 ⇔ 画面座標。プレイヤー（y 小）が画面下になるよう上下を反転する */
@@ -236,26 +237,50 @@ export function drawUnitRanges(
 /** 部隊の配置位置から各経由点をたどる矢印。 */
 export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec, path: Vec[], color: string): void {
   if (path.length === 0) return;
-  const pts = path.map((p) => view.toScreen(p));
-  const s = view.toScreen(start);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(s.x, s.y);
-  for (const p of pts) ctx.lineTo(p.x, p.y);
-  ctx.stroke();
-  // 矢じり
-  const end = pts[pts.length - 1];
-  const prev = pts.length >= 2 ? pts[pts.length - 2] : s;
-  const ang = Math.atan2(end.y - prev.y, end.x - prev.x);
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(end.x, end.y);
-  ctx.lineTo(end.x - 14 * Math.cos(ang - 0.4), end.y - 14 * Math.sin(ang - 0.4));
-  ctx.lineTo(end.x - 14 * Math.cos(ang + 0.4), end.y - 14 * Math.sin(ang + 0.4));
-  ctx.closePath();
-  ctx.fill();
-  ctx.lineWidth = 1;
+  const origin = view.toScreen(start);
+  const points = [origin];
+  for (const point of path) {
+    const next = view.toScreen(point);
+    const previous = points[points.length - 1];
+    if (Math.hypot(next.x - previous.x, next.y - previous.y) >= 0.01) points.push(next);
+  }
+  if (points.length < 2) return;
+
+  const end = points[points.length - 1];
+  const previous = points[points.length - 2];
+  const dx = end.x - previous.x, dy = end.y - previous.y;
+  const length = Math.hypot(dx, dy);
+  const size = Math.min(1, length / 24);
+  const stem = new Path2D();
+  stem.moveTo(origin.x, origin.y);
+  for (const point of points.slice(1, -1)) stem.lineTo(point.x, point.y);
+  // 矢じりの内側まで軸を伸ばし、両者の塗りをつなげる。
+  stem.lineTo(end.x - dx * (16 * size / length), end.y - dy * (16 * size / length));
+
+  const rgb = Number.parseInt(color.slice(1), 16);
+  const tint = [16, 8, 0].map((shift) => Math.round(255 * 0.83 + ((rgb >> shift) & 255) * 0.17));
+  const paint = (paintColor: string, width: number, tip: number, base: number, halfHeight: number) => {
+    ctx.strokeStyle = ctx.fillStyle = paintColor;
+    ctx.lineWidth = width * size;
+    ctx.stroke(stem);
+    ctx.save();
+    ctx.translate(end.x, end.y);
+    ctx.rotate(Math.atan2(dy, dx));
+    ctx.scale(size, size);
+    ctx.beginPath();
+    ctx.moveTo(tip, 0);
+    ctx.lineTo(base, -halfHeight);
+    ctx.lineTo(base, halfHeight);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  };
+
+  ctx.save();
+  ctx.lineJoin = ctx.lineCap = 'round';
+  paint(color, 11, 0, -20, 11);
+  paint(`rgb(${tint.join(', ')})`, 7, -4, -18, 7.6);
+  ctx.restore();
 }
 
 export function fieldLegend(cfg: GameConfig): string {

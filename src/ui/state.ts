@@ -23,17 +23,19 @@ const STORAGE_KEY = 'battle-formation:plan:v2';
 const LEGACY_STORAGE_KEY = 'battle-formation:plan:v1';
 
 const FIELD_LINE_STORAGE_KEY = 'battle-formation:field-lines';
-export const FIELD_LINE_KEYS = ['sight', 'movement', 'combat', 'route', 'ripple'] as const;
+export const FIELD_LINE_KEYS = ['sight', 'movement', 'combat', 'route', 'enemyRoute', 'ripple'] as const;
 export type FieldLineVisibility = Record<(typeof FIELD_LINE_KEYS)[number], boolean>;
 
 export function loadFieldLines(): FieldLineVisibility {
-  const visibility: FieldLineVisibility = { sight: true, movement: true, combat: true, route: true, ripple: true };
+  const visibility: FieldLineVisibility = { sight: true, movement: true, combat: true, route: true, enemyRoute: true, ripple: true };
   try {
     const saved = JSON.parse(localStorage.getItem(FIELD_LINE_STORAGE_KEY) ?? 'null') as Partial<FieldLineVisibility> | null;
     for (const key of FIELD_LINE_KEYS) {
       const value = saved?.[key];
       if (typeof value === 'boolean') visibility[key] = value;
     }
+    // 敵の設定が増える前のデータでは、従来の矢印の表示設定を引き継ぐ。
+    if (typeof saved?.enemyRoute !== 'boolean') visibility.enemyRoute = visibility.route;
   } catch {
     /* 保存値を読めない場合は全線を表示する */
   }
