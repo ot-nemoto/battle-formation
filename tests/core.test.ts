@@ -320,6 +320,24 @@ describe('段階1：戦闘コア', () => {
 });
 
 describe('進軍のタイミング', () => {
+  it('現在地と重なる頂点の到着合図も部隊の処理順でずれない', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'ally', type: 'cavalry', pos: { x: 7, y: 2 }, path: [{ x: 7, y: 2, id: 'A' }],
+          marchStart: { kind: 'time', seconds: 1 } },
+        { id: 'archer', type: 'archer', pos: { x: 3, y: 2 }, path: [{ x: 3, y: 4 }],
+          marchStart: { kind: 'arrival', allyId: 'ally', waypointId: 'A' } },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 }, reaction: 'hold' }]),
+    };
+    const cfg = makeConfig({ speed: 1, timeLimit: 1.2 });
+    for (const units of [setup.player.units, [...setup.player.units].reverse()]) {
+      const result = runBattle({ ...setup, player: { units } }, cfg);
+      expect(result.frames[21].units.find((unit) => unit.id === 'P:archer')?.y).toBe(2);
+      expect(result.frames[22].units.find((unit) => unit.id === 'P:archer')?.y).toBeCloseTo(2.05);
+    }
+  });
+
   it('時刻や味方の到着が成立するステップの残り移動量を使わない', () => {
     const setup: BattleSetup = {
       player: soloArmy([

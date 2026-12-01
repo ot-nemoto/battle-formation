@@ -588,20 +588,25 @@ function showSetup(): void {
     return routeAt(p);
   }
 
-  function waypointAt(unit: UnitSetup, p: Vec): number | undefined {
+  function* waypointHits(unit: UnitSetup, p: Vec) {
     const { path } = unit;
-    let nearest: number | undefined;
     const hitRadius = fieldDistance(14);
-    let distance = hitRadius;
-    const endpoint = path.length - 1;
-    for (let index = endpoint; index >= 0; index--) {
+    for (let index = path.length - 1; index >= 0; index--) {
       const point = path[index];
       const gap = dist(p, point);
       const before = dist(point, path[index - 1] ?? unit.pos);
-      const after = index < endpoint ? dist(point, path[index + 1]) : Infinity;
+      const after = path[index + 1] ? dist(point, path[index + 1]) : Infinity;
       // 短い区間でも、隣の丸印との間に線をタップできる領域を残す。
       const radius = Math.min(hitRadius, before > EPS ? before * 0.4 : Infinity, after > EPS ? after * 0.4 : Infinity);
-      if (gap >= radius) continue;
+      if (gap < radius) yield { index, gap };
+    }
+  }
+
+  function waypointAt(unit: UnitSetup, p: Vec): number | undefined {
+    let nearest: number | undefined;
+    let distance = Infinity;
+    const endpoint = unit.path.length - 1;
+    for (const { index, gap } of waypointHits(unit, p)) {
       // 終点と重なった中間点をつかんで離せるようにする。
       if (gap < distance || (gap === distance && nearest === endpoint)) {
         nearest = index;
@@ -645,8 +650,7 @@ function showSetup(): void {
     if (!editing) return;
     arrivalOptions = plan.army.units.flatMap((unit) => {
       if (unit === editing) return [];
-      const index = waypointAt(unit, p);
-      return index === undefined ? [] : [{ unit, index }];
+      return Array.from(waypointHits(unit, p), ({ index }) => ({ unit, index })).reverse();
     });
     if (arrivalOptions.length === 1) chooseArrival(arrivalOptions[0]);
     else renderRouteControls();

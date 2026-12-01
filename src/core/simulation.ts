@@ -387,7 +387,8 @@ export class Simulation {
       if (point.id) {
         let reached = this.waypointArrivals.get(u.id);
         if (!reached) this.waypointArrivals.set(u.id, reached = new Map());
-        if (!reached.has(point.id)) reached.set(point.id, time);
+        // 現在地と同じ頂点も、全隊が確認できる次のステップから合図にする。
+        if (!reached.has(point.id)) reached.set(point.id, Math.max(time, (this.steps + 1) * this.cfg.dt));
       }
       u.resumeAt = time + (point.wait ?? 0);
       if (this.marchWait(u, time)) return undefined;
