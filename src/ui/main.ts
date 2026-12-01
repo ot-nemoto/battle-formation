@@ -1,11 +1,11 @@
 import './style.css';
 import { EPS } from '../core/config';
-import { dist, initialHeading } from '../core/geometry';
+import { add, dist, initialHeading, sub } from '../core/geometry';
 import { runBattle } from '../core/simulation';
-import type { Frame, Reaction, Side, UnitType, Vec } from '../core/types';
+import type { Frame, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
-import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, View } from './render';
+import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, VIEW, View } from './render';
 import { showRules } from './rules';
 import {
   configFor, defaultPlan, FIELD_LINE_KEYS, loadFieldLines, loadPlan, saveFieldLines, savePlan,
@@ -70,6 +70,7 @@ function showSetup(): void {
     | null
     | { kind: 'move'; last: Vec; moved: boolean }
     | { kind: 'box'; from: Vec; to: Vec }
+    | { kind: 'waypoint'; index: number; offset: Vec; point: Vec }
     | { kind: 'draw'; from: Vec; anchor: Vec; end?: Vec } = null;
   let errors: string[] = [];
 
@@ -94,6 +95,12 @@ function showSetup(): void {
   const unitAt = (p: Vec) =>
     [...plan.army.units].reverse().find((u) => Math.hypot(u.pos.x - p.x, u.pos.y - p.y) <= cfg.unitDiameter / 2);
 
+  const editingUnit = () => {
+    if (mode.kind !== 'draw') return undefined;
+    const { unitId } = mode;
+    return plan.army.units.find((u) => u.id === unitId);
+  };
+
   const commit = () => {
     savePlan(plan);
     errors = [];
@@ -103,30 +110,40 @@ function showSetup(): void {
 
   function draw(): void {
     drawField(ctx, view, ['player']);
-    const editingId = mode.kind === 'draw' ? mode.unitId : undefined;
-    const editing = plan.army.units.find((u) => u.id === editingId);
+    const editing = editingUnit();
+    const waypoint = drag?.kind === 'waypoint' ? drag : undefined;
+    const editingPath = waypoint
+      ? editing?.path.map((point, index) => index === waypoint.index ? waypoint.point : point)
+      : editing?.path;
+    const pathFor = (u: UnitSetup) => u === editing && editingPath ? editingPath : u.path;
     const draft = drag?.kind === 'draw' ? drag : undefined;
     for (const u of plan.army.units) drawUnitRanges(ctx, view, u.pos, fieldLines);
-    if (fieldLines.route) {
-      for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id));
+    for (const u of plan.army.units) {
+      if (fieldLines.route || u === editing) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
     }
     if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333333');
     for (const u of plan.army.units) {
-      const path = u.path.length === 0 && u === editing && draft?.end ? [draft.end] : u.path;
+      const path = u.path.length === 0 && u === editing && draft?.end ? [draft.end] : pathFor(u);
       drawUnit(ctx, view, u.pos, initialHeading(u.pos, path, 'player'), 'player', u.type, cfg.unitStrength, {
         selected: selected.has(u.id),
         orderColor: fieldLines.route && u.path.length > 0 ? orderColor(u.id) : undefined,
       });
     }
-    const endpoint = editing?.path.at(-1);
-    if (editing && endpoint && !draft?.end) {
-      const p = view.toScreen(endpoint);
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+    if (editing && editingPath) {
+      ctx.save();
       ctx.fillStyle = '#fff';
-      ctx.fill();
       ctx.strokeStyle = orderColor(editing.id);
-      ctx.stroke();
+      ctx.lineWidth = 2;
+      for (const [index, point] of editingPath.entries()) {
+        const endpoint = index === editingPath.length - 1;
+        if (endpoint && draft?.end) continue;
+        const p = view.toScreen(point);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, endpoint ? 4 : 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
     }
     if (drag?.kind === 'box') {
       const a = view.toScreen(drag.from);
@@ -136,10 +153,16 @@ function showSetup(): void {
       ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y));
       ctx.setLineDash([]);
     }
-    hint.textContent =
-      editing
-        ? 'ドラッグ1回で、部隊の位置または矢印の終点から直線を1本引きます。続けて引くか、「完了」を押してください。'
-        : 'クリックで部隊を選択（Shift で追加）、空き地をドラッグで範囲選択、選択中の部隊をドラッグで移動（配置範囲内のみ）。';
+    if (editing) {
+      const count = editing.path.length;
+      hint.textContent = count === 0
+        ? '戦場上をドラッグすると、部隊から直線を1本引きます。'
+        : count === 1
+          ? '終点から続けて直線を追加できます。'
+          : '曲がり角の大きい丸印をドラッグすると移動できます。終点から続けて直線を追加できます。';
+    } else {
+      hint.textContent = 'クリックで部隊を選択（Shift で追加）、空き地をドラッグで範囲選択、選択中の部隊をドラッグで移動（配置範囲内のみ）。';
+    }
   }
 
   /** 選択中の部隊をまとめて delta だけ動かす（配置範囲内に収め、重なるなら動かさない） */
@@ -173,14 +196,32 @@ function showSetup(): void {
     return dist(from, p) > 0.05 && dist(anchor, end) > 0.05 ? end : undefined;
   };
 
+  function waypointAt(path: Vec[], p: Vec): number | undefined {
+    let nearest: number | undefined;
+    let distance = 14 / VIEW.scale;
+    // 終点が最も近ければ、そのまま次の区間を引ける。
+    for (let index = path.length - 1; index >= 0; index--) {
+      const gap = dist(p, path[index]);
+      if (gap >= distance) continue;
+      nearest = index;
+      distance = gap;
+    }
+    return nearest === path.length - 1 ? undefined : nearest;
+  }
+
   canvas.addEventListener('pointerdown', (ev) => {
     if (!ev.isPrimary || ev.button !== 0) return;
     canvas.setPointerCapture(ev.pointerId);
     const p = fieldPoint(ev);
-    if (mode.kind === 'draw') {
-      const { unitId } = mode;
-      const unit = plan.army.units.find((u) => u.id === unitId)!;
-      drag = { kind: 'draw', from: p, anchor: unit.path.at(-1) ?? unit.pos };
+    const editing = editingUnit();
+    if (editing) {
+      const waypoint = waypointAt(editing.path, p);
+      if (waypoint === undefined) {
+        drag = { kind: 'draw', from: p, anchor: editing.path.at(-1) ?? editing.pos };
+      } else {
+        const point = editing.path[waypoint];
+        drag = { kind: 'waypoint', index: waypoint, offset: sub(point, p), point };
+      }
       draw();
       return;
     }
@@ -210,6 +251,8 @@ function showSetup(): void {
       drag.moved = true;
     } else if (drag.kind === 'box') {
       drag.to = p;
+    } else if (drag.kind === 'waypoint') {
+      drag.point = clampField(add(p, drag.offset));
     } else {
       drag.end = routeDestination(drag.from, drag.anchor, p);
     }
@@ -222,10 +265,12 @@ function showSetup(): void {
       const y0 = Math.min(drag.from.y, drag.to.y), y1 = Math.max(drag.from.y, drag.to.y);
       for (const u of plan.army.units)
         if (u.pos.x >= x0 && u.pos.x <= x1 && u.pos.y >= y0 && u.pos.y <= y1) selected.add(u.id);
-    } else if (drag.kind === 'draw' && mode.kind === 'draw') {
+    } else if (drag.kind === 'draw') {
       const end = routeDestination(drag.from, drag.anchor, fieldPoint(ev));
-      const { unitId } = mode;
-      if (end) plan.army.units.find((u) => u.id === unitId)!.path.push(end);
+      if (end) editingUnit()?.path.push(end);
+    } else if (drag.kind === 'waypoint') {
+      const editing = editingUnit();
+      if (editing) editing.path[drag.index] = clampField(add(fieldPoint(ev), drag.offset));
     }
     drag = null;
     commit();
@@ -267,7 +312,7 @@ function showSetup(): void {
                   ${(['advance', 'hold', 'retreat'] as Reaction[]).map((r) => `<option value="${r}" ${u.reaction === r ? 'selected' : ''}>${REACTION_LABEL[r]}</option>`).join('')}
                 </select></td>
               <td>
-                <button data-draw="${i}" class="${mode.kind === 'draw' && mode.unitId === u.id ? 'on' : ''}">${mode.kind === 'draw' && mode.unitId === u.id ? '完了' : u.path.length ? '矢印を延ばす' : '矢印を描く'}</button>
+                <button data-draw="${i}" class="${mode.kind === 'draw' && mode.unitId === u.id ? 'on' : ''}">${mode.kind === 'draw' && mode.unitId === u.id ? '完了' : u.path.length ? '矢印を編集' : '矢印を描く'}</button>
                 <button data-clear="${i}" ${u.path.length ? '' : 'disabled'}>消す</button>
               </td>
             </tr>`,
