@@ -233,22 +233,16 @@ export function drawUnitRanges(
   ctx.restore();
 }
 
-/** 矢印（部隊の配置位置 → 点列）。基準点から最初の点までは点線 */
+/** 部隊の配置位置から各経由点をたどる矢印。 */
 export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec, path: Vec[], color: string): void {
   if (path.length === 0) return;
   const pts = path.map((p) => view.toScreen(p));
   const s = view.toScreen(start);
   ctx.strokeStyle = color;
   ctx.lineWidth = 3;
-  ctx.setLineDash([4, 4]);
   ctx.beginPath();
   ctx.moveTo(s.x, s.y);
-  ctx.lineTo(pts[0].x, pts[0].y);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (const p of pts.slice(1)) ctx.lineTo(p.x, p.y);
+  for (const p of pts) ctx.lineTo(p.x, p.y);
   ctx.stroke();
   // 矢じり
   const end = pts[pts.length - 1];

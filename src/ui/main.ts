@@ -1,6 +1,6 @@
 import './style.css';
 import { EPS } from '../core/config';
-import { initialHeading } from '../core/geometry';
+import { dist, initialHeading } from '../core/geometry';
 import { runBattle, type BattleEvent } from '../core/simulation';
 import type { BattleResult, Frame, Reaction, Side, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
@@ -69,7 +69,7 @@ function showSetup(): void {
     | null
     | { kind: 'move'; last: Vec; moved: boolean }
     | { kind: 'box'; from: Vec; to: Vec }
-    | { kind: 'draw'; points: Vec[] } = null;
+    | { kind: 'draw'; from: Vec; anchor: Vec; end?: Vec } = null;
   let errors: string[] = [];
 
   app.innerHTML = `
@@ -102,21 +102,30 @@ function showSetup(): void {
 
   function draw(): void {
     drawField(ctx, view, ['player']);
+    const editingId = mode.kind === 'draw' ? mode.unitId : undefined;
+    const editing = plan.army.units.find((u) => u.id === editingId);
+    const draft = drag?.kind === 'draw' ? drag : undefined;
     for (const u of plan.army.units) drawUnitRanges(ctx, view, u.pos, fieldLines);
     if (fieldLines.route) {
       for (const u of plan.army.units) drawArrow(ctx, view, u.pos, u.path, orderColor(u.id));
     }
-    if (drag?.kind === 'draw' && mode.kind === 'draw') {
-      const { unitId } = mode;
-      const unit = plan.army.units.find((u) => u.id === unitId)!;
-      drawArrow(ctx, view, unit.pos, drag.points, '#333');
-    }
+    if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333');
     for (const u of plan.army.units) {
-      const path = drag?.kind === 'draw' && mode.kind === 'draw' && mode.unitId === u.id ? drag.points : u.path;
+      const path = u.path.length === 0 && u === editing && draft?.end ? [draft.end] : u.path;
       drawUnit(ctx, view, u.pos, initialHeading(u.pos, path, 'player'), 'player', u.type, cfg.unitStrength, {
         selected: selected.has(u.id),
         orderColor: fieldLines.route && u.path.length > 0 ? orderColor(u.id) : undefined,
       });
+    }
+    const endpoint = editing?.path.at(-1);
+    if (editing && endpoint && !draft?.end) {
+      const p = view.toScreen(endpoint);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#fff';
+      ctx.fill();
+      ctx.strokeStyle = orderColor(editing.id);
+      ctx.stroke();
     }
     if (drag?.kind === 'box') {
       const a = view.toScreen(drag.from);
@@ -127,8 +136,8 @@ function showSetup(): void {
       ctx.setLineDash([]);
     }
     hint.textContent =
-      mode.kind === 'draw'
-        ? '戦場上をドラッグして、この部隊がたどるルートを描いてください。'
+      editing
+        ? 'ドラッグ1回で、部隊の位置または矢印の終点から直線を1本引きます。続けて引くか、「完了」を押してください。'
         : 'クリックで部隊を選択（Shift で追加）、空き地をドラッグで範囲選択、選択中の部隊をドラッグで移動（配置範囲内のみ）。';
   }
 
@@ -158,12 +167,19 @@ function showSetup(): void {
     x: Math.min(Math.max(p.x, 0), cfg.fieldSize),
     y: Math.min(Math.max(p.y, 0), cfg.fieldSize),
   });
+  const routeDestination = (from: Vec, anchor: Vec, p: Vec): Vec | undefined => {
+    const end = clampField(p);
+    return dist(from, p) > 0.05 && dist(anchor, end) > 0.05 ? end : undefined;
+  };
 
   canvas.addEventListener('pointerdown', (ev) => {
+    if (!ev.isPrimary || ev.button !== 0) return;
     canvas.setPointerCapture(ev.pointerId);
     const p = fieldPoint(ev);
     if (mode.kind === 'draw') {
-      drag = { kind: 'draw', points: [clampField(p)] };
+      const { unitId } = mode;
+      const unit = plan.army.units.find((u) => u.id === unitId)!;
+      drag = { kind: 'draw', from: p, anchor: unit.path.at(-1) ?? unit.pos };
       draw();
       return;
     }
@@ -185,7 +201,7 @@ function showSetup(): void {
     draw();
   });
   canvas.addEventListener('pointermove', (ev) => {
-    if (!drag) return;
+    if (!ev.isPrimary || !drag) return;
     const p = fieldPoint(ev);
     if (drag.kind === 'move') {
       tryMoveSelected({ x: p.x - drag.last.x, y: p.y - drag.last.y });
@@ -194,27 +210,27 @@ function showSetup(): void {
     } else if (drag.kind === 'box') {
       drag.to = p;
     } else {
-      const q = clampField(p);
-      const last = drag.points[drag.points.length - 1];
-      if (Math.hypot(q.x - last.x, q.y - last.y) >= 0.3) drag.points.push(q);
+      drag.end = routeDestination(drag.from, drag.anchor, p);
     }
     draw();
   });
   canvas.addEventListener('pointerup', (ev) => {
-    if (!drag) return;
+    if (!ev.isPrimary || !drag) return;
     if (drag.kind === 'box') {
       const x0 = Math.min(drag.from.x, drag.to.x), x1 = Math.max(drag.from.x, drag.to.x);
       const y0 = Math.min(drag.from.y, drag.to.y), y1 = Math.max(drag.from.y, drag.to.y);
       for (const u of plan.army.units)
         if (u.pos.x >= x0 && u.pos.x <= x1 && u.pos.y >= y0 && u.pos.y <= y1) selected.add(u.id);
     } else if (drag.kind === 'draw' && mode.kind === 'draw') {
-      const last = drag.points[drag.points.length - 1];
-      const end = clampField(fieldPoint(ev));
-      if (Math.hypot(end.x - last.x, end.y - last.y) > 0.05) drag.points.push(end);
+      const end = routeDestination(drag.from, drag.anchor, fieldPoint(ev));
       const { unitId } = mode;
-      plan.army.units.find((u) => u.id === unitId)!.path = drag.points;
-      mode = { kind: 'select' };
+      if (end) plan.army.units.find((u) => u.id === unitId)!.path.push(end);
     }
+    drag = null;
+    commit();
+  });
+  canvas.addEventListener('pointercancel', (ev) => {
+    if (!ev.isPrimary || !drag) return;
     drag = null;
     commit();
   });
@@ -250,7 +266,7 @@ function showSetup(): void {
                   ${(['advance', 'hold', 'retreat'] as Reaction[]).map((r) => `<option value="${r}" ${u.reaction === r ? 'selected' : ''}>${REACTION_LABEL[r]}</option>`).join('')}
                 </select></td>
               <td>
-                <button data-draw="${i}" class="${mode.kind === 'draw' && mode.unitId === u.id ? 'on' : ''}">矢印を描く</button>
+                <button data-draw="${i}" class="${mode.kind === 'draw' && mode.unitId === u.id ? 'on' : ''}">${mode.kind === 'draw' && mode.unitId === u.id ? '完了' : u.path.length ? '矢印を延ばす' : '矢印を描く'}</button>
                 <button data-clear="${i}" ${u.path.length ? '' : 'disabled'}>消す</button>
               </td>
             </tr>`,
@@ -297,6 +313,7 @@ function showSetup(): void {
     panel.querySelectorAll<HTMLButtonElement>('[data-select-unit]').forEach((b) =>
       b.addEventListener('click', () => {
         mode = { kind: 'select' };
+        drag = null;
         selected.clear();
         selected.add(units[Number(b.dataset.selectUnit)].id);
         renderPanel();
@@ -312,6 +329,7 @@ function showSetup(): void {
     panel.querySelectorAll<HTMLButtonElement>('[data-draw]').forEach((b) =>
       b.addEventListener('click', () => {
         const { id } = units[Number(b.dataset.draw)];
+        drag = null;
         mode = mode.kind === 'draw' && mode.unitId === id ? { kind: 'select' } : { kind: 'draw', unitId: id };
         selected.clear();
         selected.add(id);
@@ -321,6 +339,7 @@ function showSetup(): void {
     );
     panel.querySelectorAll<HTMLButtonElement>('[data-clear]').forEach((b) =>
       b.addEventListener('click', () => {
+        drag = null;
         units[Number(b.dataset.clear)].path = [];
         commit();
       }),
