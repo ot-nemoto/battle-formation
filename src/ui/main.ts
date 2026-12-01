@@ -2,7 +2,7 @@ import './style.css';
 import { EPS } from '../core/config';
 import { add, dist, initialHeading, sub } from '../core/geometry';
 import { runBattle } from '../core/simulation';
-import type { Frame, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
+import type { Frame, MarchStart, MarchWaypoint, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
 import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, unitBodyContains, VIEW, View } from './render';
@@ -51,6 +51,7 @@ function bindFieldLineControls(redraw: () => void): void {
 }
 
 const REACTION_LABEL: Record<Reaction, string> = { advance: '進む', hold: '止まる', retreat: '引く' };
+const unitLabel = (unit: UnitSetup, index: number) => `${index + 1} ${TYPE_NAME[unit.type]}`;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 function orderColor(unitId: string): string {
@@ -72,7 +73,7 @@ function showSetup(): void {
     | { kind: 'box'; from: Vec; to: Vec; route?: UnitSetup }
     | { kind: 'waypoint'; index: number; offset: Vec; point: Vec }
     | { kind: 'draw'; from: Vec; anchor: Vec; moved: boolean; end?: Vec } = null;
-  let deletedRoute: { unit: UnitSetup; path: Vec[] } | undefined;
+  let deletedRoute: { unit: UnitSetup; path: MarchWaypoint[]; start?: MarchStart } | undefined;
   let activeVertex: number | undefined;
   const setupListeners = new AbortController();
   let errors: string[] = [];
@@ -129,9 +130,29 @@ function showSetup(): void {
     activeVertex = undefined;
   }
 
-  function updateRoute(unit: UnitSetup, path: Vec[]): void {
+  function updateRoute(unit: UnitSetup, path: MarchWaypoint[]): void {
     unit.path = path;
     if (deletedRoute?.unit === unit) deletedRoute = undefined;
+  }
+
+  function timingControls(unit: UnitSetup): string {
+    if (mode.kind !== 'draw' || mode.placing || !unit.path.length) return '';
+    if (activeVertex !== undefined) {
+      if (activeVertex === unit.path.length - 1) return '';
+      return `<label class="route-timing">頂点 ${activeVertex + 1} に到着してから
+        <input type="number" data-route-seconds="waypoint" aria-label="頂点での待機秒数" min="0" step="0.1" value="${esc(String(unit.path[activeVertex].wait ?? 0))}"> 秒待つ</label>`;
+    }
+    const start = unit.marchStart;
+    const contact = start?.kind === 'contact';
+    return `<div class="route-timing">
+      <label>出発の合図 <select id="march-trigger">
+        <option value="">開戦からの時間</option>
+        ${plan.army.units.map((ally, index) => ally === unit ? '' : `<option value="${esc(ally.id)}"
+          ${contact && start.allyId === ally.id ? 'selected' : ''}>${unitLabel(ally, index)}の接敵</option>`).join('')}
+      </select></label>
+      ${contact ? '' : `<label>開戦から <input type="number" data-route-seconds="departure" aria-label="出発までの秒数"
+        min="0" step="0.1" value="${esc(String(start?.kind === 'time' ? start.seconds : 0))}"> 秒後に出発</label>`}
+    </div>`;
   }
 
   function renderRouteControls(): void {
@@ -144,7 +165,7 @@ function showSetup(): void {
     const placing = mode.kind === 'draw' && mode.placing;
     const hasRoute = unit.path.length > 0;
     const vertexSelected = editing && !placing && activeVertex !== undefined;
-    const title = `${plan.army.units.indexOf(unit) + 1} ${TYPE_NAME[unit.type]}の進軍経路`;
+    const title = `${unitLabel(unit, plan.army.units.indexOf(unit))}の進軍経路`;
     routeControls.innerHTML = `
       <strong><span class="swatch" style="background:${orderColor(unit.id)}"></span> ${title}</strong>
       <div class="route-actions">
@@ -154,7 +175,7 @@ function showSetup(): void {
           : `<button type="button" class="primary" data-route-action="edit">${hasRoute ? '経路を編集' : '経路を描く'}</button>`}
         ${hasRoute ? '<button type="button" data-route-action="delete" class="route-delete">経路を削除</button>' : ''}
         ${deletedRoute?.unit === unit ? '<button type="button" data-route-action="undo">削除を戻す</button>' : ''}
-      </div>`;
+      </div>${timingControls(unit)}`;
   }
 
   routeControls.addEventListener('click', (ev) => {
@@ -164,17 +185,51 @@ function showSetup(): void {
     if (action === 'edit' || action === 'add') {
       editRoute(unit, action === 'add' || unit.path.length === 0);
     } else if (action === 'delete' || (action === 'delete-vertex' && activeVertex !== undefined)) {
-      deletedRoute = { unit, path: unit.path };
+      deletedRoute = { unit, path: unit.path, start: unit.marchStart };
       unit.path = action === 'delete' ? [] : unit.path.filter((_, index) => index !== activeVertex);
       activeVertex = undefined;
-      if (!unit.path.length) selectUnit(unit);
+      if (!unit.path.length) {
+        delete unit.marchStart;
+        selectUnit(unit);
+      }
     } else if (action === 'undo' && deletedRoute?.unit === unit) {
       unit.path = deletedRoute.path;
+      unit.marchStart = deletedRoute.start;
       deletedRoute = undefined;
       editRoute(unit);
     }
     commit();
     routeControls.querySelector('button')?.focus({ preventScroll: true });
+  });
+  routeControls.addEventListener('input', (ev) => {
+    const input = ev.target;
+    const unit = editingUnit();
+    if (!(input instanceof HTMLInputElement) || !input.dataset.routeSeconds || !unit) return;
+    const seconds = input.valueAsNumber;
+    if (!Number.isFinite(seconds) || seconds < 0) return;
+    if (input.dataset.routeSeconds === 'departure') {
+      unit.marchStart = { kind: 'time', seconds };
+    } else if (activeVertex !== undefined && activeVertex < unit.path.length - 1) {
+      const path = [...unit.path];
+      path[activeVertex] = { ...path[activeVertex], wait: seconds };
+      updateRoute(unit, path);
+    }
+    savePlan(plan);
+  });
+  routeControls.addEventListener('change', (ev) => {
+    const control = ev.target;
+    const unit = editingUnit();
+    if (control instanceof HTMLInputElement && unit && (!Number.isFinite(control.valueAsNumber) || control.valueAsNumber < 0)) {
+      const start = unit.marchStart;
+      const previous = control.dataset.routeSeconds === 'departure'
+        ? start?.kind === 'time' ? start.seconds : 0
+        : activeVertex === undefined ? 0 : unit.path[activeVertex].wait ?? 0;
+      control.value = String(previous);
+    }
+    if (!(control instanceof HTMLSelectElement) || control.id !== 'march-trigger' || !unit) return;
+    unit.marchStart = control.value ? { kind: 'contact', allyId: control.value } : { kind: 'time', seconds: 0 };
+    commit();
+    routeControls.querySelector<HTMLSelectElement>('#march-trigger')?.focus({ preventScroll: true });
   });
 
   const commit = () => {
@@ -454,7 +509,7 @@ function showSetup(): void {
         const point = clampField(add(p, drag.offset));
         if (dist(point, editing.path[drag.index]) > EPS) {
           const path = [...editing.path];
-          path[drag.index] = point;
+          path[drag.index] = { ...path[drag.index], ...point };
           updateRoute(editing, path);
         }
       }
@@ -614,6 +669,10 @@ function showBattle(): void {
   const view = new View(cfg);
   const enemy = getPreset(plan.presetId);
   const setup = { player: structuredClone(plan.army), enemy: enemy.army };
+  const unitNames = new Map<string, string>([
+    ...setup.player.units.map((unit, index) => [`P:${unit.id}`, unitLabel(unit, index)] as const),
+    ...setup.enemy.units.map((unit, index) => [`E:${unit.id}`, `敵 ${unitLabel(unit, index)}`] as const),
+  ]);
   let result = runBattle(setup, cfg);
   let fingerprint = JSON.stringify(result);
   let rerunNote = '';
@@ -649,6 +708,7 @@ function showBattle(): void {
           </div>
           <input type="range" id="seek" min="0" step="1" style="width:100%">
         </section>
+        <section id="march-waits" hidden></section>
         <section id="result" class="result"></section>
         <section>
           <button id="rerun">同じ設定で再実行</button>
@@ -661,6 +721,7 @@ function showBattle(): void {
   const ctx = setupCanvas(canvas, view);
   const clock = document.getElementById('clock')!;
   const score = document.getElementById('score')!;
+  const marchWaits = document.getElementById('march-waits')!;
   const playBtn = document.getElementById('play') as HTMLButtonElement;
   const seek = document.getElementById('seek') as HTMLInputElement;
   const resultBox = document.getElementById('result')!;
@@ -695,6 +756,17 @@ function showBattle(): void {
       <tr><th></th><th>残兵</th><th>部隊</th></tr>
       <tr class="p"><td>プレイヤー</td><td>${Math.ceil(sum('player')).toLocaleString()}</td><td>${cnt('player')}</td></tr>
       <tr class="e"><td>敵</td><td>${Math.ceil(sum('enemy')).toLocaleString()}</td><td>${cnt('enemy')}</td></tr>`;
+    const waits = [];
+    for (const unit of f.units) {
+      const wait = unit.marchWait;
+      if (!wait) continue;
+      const reason = wait.kind === 'contact'
+        ? `${unitNames.get(wait.allyId)}の接敵を待機中`
+        : `${wait.kind === 'departure' ? '出発' : '再出発'}まであと ${wait.remaining.toFixed(2)} 秒`;
+      waits.push(`<li>${unitNames.get(unit.id)}　${reason}</li>`);
+    }
+    marchWaits.hidden = waits.length === 0;
+    marchWaits.innerHTML = waits.length ? `<h2>進軍待機中</h2><ul class="march-waits">${waits.join('')}</ul>` : '';
     seek.max = String(lastIndex());
     seek.value = String(Math.round(f.time / cfg.dt));
     playBtn.textContent = playing ? '一時停止' : '再生';

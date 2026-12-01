@@ -319,6 +319,64 @@ describe('段階1：戦闘コア', () => {
   });
 });
 
+describe('進軍のタイミング', () => {
+  it('指定秒から進み、指定した頂点に到着してから待つ', () => {
+    const result = runBattle({
+      player: soloArmy([{
+        id: 'march', type: 'spear', pos: { x: 2, y: 2 },
+        marchStart: { kind: 'time', seconds: 1 },
+        path: [{ x: 2, y: 3, wait: 0.5 }, { x: 2, y: 5 }],
+      }]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 }, reaction: 'hold' }]),
+    }, makeConfig({ speed: 1, timeLimit: 3 }));
+    const at = (time: number) => result.frames.find((f) => Math.abs(f.time - time) < 1e-6)!.units[0];
+    expect(at(0)).toMatchObject({ y: 2, marchWait: { kind: 'departure', remaining: 1 } });
+    expect(at(1).y).toBe(2);
+    expect(at(1.05).y).toBeCloseTo(2.05);
+    expect(at(2).marchWait).toEqual({ kind: 'waypoint', remaining: 0.5 });
+    expect(at(2).y).toBeCloseTo(3);
+    expect(at(2.5).y).toBeCloseTo(3);
+    expect(at(2.55).y).toBeCloseTo(3.05);
+  });
+
+  it('指定した味方の最初の接敵で出発し、合図が来なければ待つ', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 3 }, path: [{ x: 5, y: 6 }] },
+        { id: 'march', type: 'spear', pos: { x: 1, y: 2 }, path: [{ x: 1, y: 5 }], marchStart: { kind: 'contact', allyId: 'front' } },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 5, y: 6 }, reaction: 'hold' }]),
+    };
+    const cfg = makeConfig({ speed: 1, deployDepth: 4, timeLimit: 3 });
+    const result = runBattle(setup, cfg);
+    const contact = result.events.find((e) => e.kind === 'contact')!;
+    const march = (index: number) => result.frames[index].units.find((u) => u.id === 'P:march')!;
+    const contactFrame = Math.round(contact.time / cfg.dt);
+    expect(march(contactFrame - 1)).toMatchObject({ y: 2, marchWait: { kind: 'contact', allyId: 'P:front' } });
+    expect(march(contactFrame).y).toBe(2);
+    expect(march(contactFrame + 1).y).toBeGreaterThan(2);
+    setup.player.units[0].path = [];
+    expect(runBattle(setup, cfg).frames.at(-1)!.units[1]).toMatchObject({ y: 2, marchWait: { kind: 'contact' } });
+  });
+
+  it('出発待ちに狼煙で引いた部隊も、指定時刻から矢印に戻る', () => {
+    const result = runBattle({
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 4 }, reaction: 'hold' },
+        { id: 'march', type: 'spear', pos: { x: 3, y: 4 }, path: [{ x: 3, y: 7 }],
+          reaction: 'retreat', marchStart: { kind: 'time', seconds: 1 } },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 5, y: 5 }, reaction: 'hold' }]),
+    }, makeConfig({ deployDepth: 5, timeLimit: 1.5 }));
+    const march = (frame: number) => result.frames[frame].units.find((u) => u.id === 'P:march')!;
+    expect(march(20).x).toBeLessThan(3);
+    expect(march(21).y).toBeGreaterThan(march(20).y);
+    expect(result.events).toContainEqual(expect.objectContaining({
+      kind: 'reactStart', unit: 'P:march', reaction: 'retreat', source: 'ripple',
+    }));
+  });
+});
+
 describe('補助的な確認', () => {
   it('包囲：1 部隊が 2 部隊と接敵すると 2 倍の速さで減る', () => {
     // 接触した状態から開始できるよう配置範囲の深さを広げた設定で確認

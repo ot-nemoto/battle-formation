@@ -7,6 +7,9 @@ import type {
   BattleSetup,
   EndReason,
   Frame,
+  MarchStart,
+  MarchWait,
+  MarchWaypoint,
   Reaction,
   Side,
   UnitType,
@@ -47,7 +50,9 @@ interface UnitState {
   destroyedAt?: number;
   alertUntil: number;
   warnings: Map<UnitState, number>;
-  path: Vec[];
+  path: MarchWaypoint[];
+  marchStart?: MarchStart;
+  resumeAt: number;
   /** 次に向かう矢印の点の番号（path.length なら矢印を消化済み＝待機） */
   pathIdx: number;
   reaction: Reaction;
@@ -94,6 +99,7 @@ export class Simulation {
   result: Omit<BattleResult, 'frames'> | null = null;
   /** 接敵の開始ステップ（キー：両部隊の内部ID） */
   private contactStart = new Map<string, number>();
+  private readonly contacted = new Set<string>();
   private ripples: RippleSignal[] = [];
   private readonly stepMovement = new Map<UnitState, MovementSegment[]>();
   private readonly goals: Record<Side, Vec>;
@@ -128,6 +134,8 @@ export class Simulation {
         alertUntil: 0,
         warnings: new Map(),
         path: unit.path.map((point) => ({ ...point })),
+        marchStart: unit.marchStart && { ...unit.marchStart },
+        resumeAt: 0,
         pathIdx: 0,
         reaction: unit.reaction,
         target: null,
@@ -168,6 +176,8 @@ export class Simulation {
         liveKeys.add(key);
         if (!this.contactStart.has(key)) {
           this.contactStart.set(key, this.steps);
+          this.contacted.add(u.id);
+          this.contacted.add(e.id);
           this.events.push({ time: t, kind: 'contact', a: u.id, b: e.id });
           if (cfg.battleRippleRadius > EPS && cfg.battleRippleSpeed > EPS) {
             this.ripples.push({
@@ -280,9 +290,9 @@ export class Simulation {
   private updateReaction(u: UnitState, t: number, checkRipples = true): void {
     const sight = this.cfg.sightRadius + EPS;
     const previous = u.target;
-    if (previous?.alive && (
-      dist(u.pos, previous.pos) <= sight || (u.targetFromRipple && u.reaction === 'advance')
-    )) return;
+    if (previous?.alive && dist(u.pos, previous.pos) <= sight) return;
+    const routeHasPriority = u.targetFromRipple && Boolean(this.nextPathPoint(u, t));
+    if (previous?.alive && u.targetFromRipple && u.reaction === 'advance' && !routeHasPriority) return;
 
     // 同距離なら処理順が先の敵を選ぶ
     let target: UnitState | null = null;
@@ -297,7 +307,7 @@ export class Simulation {
     }
 
     let fromRipple = false;
-    if (checkRipples && !target && u.warnings.size > 0 && !this.nextPathPoint(u)) {
+    if (checkRipples && !target && u.warnings.size > 0 && !this.nextPathPoint(u, t)) {
       if (u.targetFromRipple && previous?.alive && (u.warnings.get(previous) ?? 0) > t + EPS) {
         target = previous;
       } else {
@@ -329,7 +339,7 @@ export class Simulation {
     }
   }
 
-  private movement(u: UnitState, step: number): Vec | null {
+  private movement(u: UnitState, step: number, time: number): Vec | null {
     if (u.target) {
       if (u.reaction === 'hold') return null;
       const delta = sub(u.target.pos, u.pos);
@@ -340,12 +350,32 @@ export class Simulation {
       return gap > EPS ? scale(delta, Math.min(step, gap) / distance) : null;
     }
 
-    const point = this.nextPathPoint(u);
+    const point = this.nextPathPoint(u, time);
     return point ? sub(stepToward(u.pos, point, step), u.pos) : null;
   }
 
-  private nextPathPoint(u: UnitState): Vec | undefined {
-    while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) u.pathIdx++;
+  private marchWait(u: UnitState, time: number): MarchWait | undefined {
+    if (u.pathIdx >= u.path.length) return undefined;
+    const start = u.marchStart;
+    if (start?.kind === 'time' && time + EPS < start.seconds) {
+      return { kind: 'departure', remaining: start.seconds - time };
+    }
+    if (start?.kind === 'contact' && !this.contacted.has(qualify(u.side, start.allyId))) {
+      return { kind: 'contact', allyId: qualify(u.side, start.allyId) };
+    }
+    if (time + EPS < u.resumeAt) return { kind: 'waypoint', remaining: u.resumeAt - time };
+    return undefined;
+  }
+
+  private nextPathPoint(u: UnitState, time: number): Vec | undefined {
+    if (this.marchWait(u, time)) return undefined;
+    while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) {
+      const wait = u.path[u.pathIdx++].wait ?? 0;
+      if (wait > EPS && u.pathIdx < u.path.length) {
+        u.resumeAt = time + wait;
+        return undefined;
+      }
+    }
     return u.path[u.pathIdx];
   }
 
@@ -373,7 +403,7 @@ export class Simulation {
     let moves: Move[] = [];
     for (const unit of order) {
       if (this.engagedEnemies(unit).length > 0) continue;
-      const delta = this.movement(unit, step);
+      const delta = this.movement(unit, step, this.time);
       if (delta) moves.push({ unit, delta, remaining: step });
     }
 
@@ -389,7 +419,7 @@ export class Simulation {
           continue;
         }
         const waypoint = unit.pathIdx;
-        if (!unit.target) this.nextPathPoint(unit);
+        if (!unit.target) this.nextPathPoint(unit, endTime);
         const reachedWaypoint = unit.pathIdx !== waypoint;
         if (reachedWaypoint) blocked.delete(unit);
         if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
@@ -398,7 +428,7 @@ export class Simulation {
           this.updateReaction(unit, endTime, false);
           if (unit.target) continue;
         }
-        const delta = this.movement(unit, remaining);
+        const delta = this.movement(unit, remaining, endTime);
         if (delta) {
           next.push({ unit, delta, remaining });
           continues ||= reachedWaypoint;
@@ -411,7 +441,7 @@ export class Simulation {
     // 前の部隊が経由点を越えた後も直進できない場合にだけ回り込む。
     for (const move of blocked.values()) {
       this.detourAroundAlly(move);
-      if (!move.unit.target) this.nextPathPoint(move.unit);
+      if (!move.unit.target) this.nextPathPoint(move.unit, endTime);
       if (this.atGoal(move.unit)) arrived.add(move.unit);
     }
     return arrived;
@@ -618,17 +648,22 @@ export class Simulation {
     this.frames.push({
       time,
       ripples,
-      units: units.map((u) => ({
-        id: u.id,
-        side: u.side,
-        type: u.type,
-        x: u.pos.x,
-        y: u.pos.y,
-        heading: u.heading,
-        strength: u.strength,
-        engaged: this.engagedEnemies(u).length > 0,
-        alerted: u.alertUntil > time + EPS,
-      })),
+      units: units.map((u) => {
+        const engaged = this.engagedEnemies(u).length > 0;
+        const marchWait = !engaged && (!u.target || u.reaction === 'hold') ? this.marchWait(u, time) : undefined;
+        return {
+          id: u.id,
+          side: u.side,
+          type: u.type,
+          x: u.pos.x,
+          y: u.pos.y,
+          heading: u.heading,
+          strength: u.strength,
+          engaged,
+          alerted: u.alertUntil > time + EPS,
+          ...(marchWait && { marchWait }),
+        };
+      }),
     });
   }
 

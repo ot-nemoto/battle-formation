@@ -21,6 +21,16 @@ export function validateArmy(army: ArmySetup, side: Side, cfg: GameConfig): stri
     if (x < -EPS || x > cfg.fieldSize + EPS || y < yMin - EPS || y > yMax + EPS) {
       errors.push(`配置範囲外: ${u.id} (${x}, ${y})`);
     }
+    const start = u.marchStart;
+    if (start?.kind === 'time' && (!Number.isFinite(start.seconds) || start.seconds < 0)) {
+      errors.push(`出発時刻は0秒以上で指定: ${u.id}`);
+    }
+    if (start?.kind === 'contact' && (start.allyId === u.id || !army.units.some((ally) => ally.id === start.allyId))) {
+      errors.push(`出発の合図には他の味方部隊を指定: ${u.id}`);
+    }
+    if (u.path.some((point) => point.wait !== undefined && (!Number.isFinite(point.wait) || point.wait < 0))) {
+      errors.push(`経由点の待機時間は0秒以上で指定: ${u.id}`);
+    }
   }
   for (let i = 0; i < army.units.length; i++) {
     for (let j = i + 1; j < army.units.length; j++) {
