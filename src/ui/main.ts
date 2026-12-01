@@ -73,6 +73,8 @@ function showSetup(): void {
     | { kind: 'waypoint'; index: number; offset: Vec; point: Vec }
     | { kind: 'draw'; from: Vec; anchor: Vec; canExtend: boolean; moved: boolean; end?: Vec } = null;
   let deletedRoute: { unit: UnitSetup; path: Vec[] } | undefined;
+  let activeVertex: number | undefined;
+  const setupListeners = new AbortController();
   let errors: string[] = [];
 
   app.innerHTML = `
@@ -81,9 +83,11 @@ function showSetup(): void {
     <div class="layout">
       <div class="setup-board" style="width:${view.size}px">
         ${fieldLineControls()}
-        <canvas id="field"></canvas>
-        <div id="route-controls" class="route-controls" role="group" aria-label="進軍経路"></div>
-        <p class="hint" id="hint"></p>
+        <div id="route-editor">
+          <canvas id="field"></canvas>
+          <div id="route-controls" class="route-controls" role="group" aria-label="進軍経路"></div>
+          <p class="hint" id="hint"></p>
+        </div>
         <p class="hint">${fieldLegend(cfg)}　色の点と矢印は各部隊の進軍ルート</p>
       </div>
       <div class="panel" id="panel"></div>
@@ -92,6 +96,7 @@ function showSetup(): void {
   const ctx = setupCanvas(canvas, view);
   canvas.style.height = '';
   const panel = document.getElementById('panel')!;
+  const routeEditor = document.getElementById('route-editor')!;
   const routeControls = document.getElementById('route-controls')!;
   const hint = document.getElementById('hint')!;
   bindFieldLineControls(draw);
@@ -111,12 +116,22 @@ function showSetup(): void {
     drag = null;
     selected.clear();
     selected.add(unit.id);
-    mode = { kind: 'select' };
+    exitRouteEditor();
   }
 
   function editRoute(unit: UnitSetup, placing = false): void {
     selectUnit(unit);
     mode = { kind: 'draw', unitId: unit.id, placing };
+  }
+
+  function exitRouteEditor(): void {
+    mode = { kind: 'select' };
+    activeVertex = undefined;
+  }
+
+  function updateRoute(unit: UnitSetup, path: Vec[]): void {
+    unit.path = path;
+    if (deletedRoute?.unit === unit) deletedRoute = undefined;
   }
 
   function renderRouteControls(): void {
@@ -128,13 +143,14 @@ function showSetup(): void {
     const editing = mode.kind === 'draw';
     const placing = mode.kind === 'draw' && mode.placing;
     const hasRoute = unit.path.length > 0;
+    const vertexSelected = editing && !placing && activeVertex !== undefined;
     const title = `${plan.army.units.indexOf(unit) + 1} ${TYPE_NAME[unit.type]}の進軍経路`;
     routeControls.innerHTML = `
       <strong><span class="swatch" style="background:${orderColor(unit.id)}"></span> ${title}</strong>
       <div class="route-actions">
         ${editing
-          ? `${hasRoute && !placing ? '<button type="button" data-route-action="add">＋ 直線を追加</button>' : ''}
-             <button type="button" class="primary" data-route-action="done">完了</button>`
+          ? `${hasRoute && !placing ? '<button type="button" class="primary" data-route-action="add">＋ 終点から延ばす</button>' : ''}
+             ${vertexSelected ? '<button type="button" data-route-action="delete-vertex" class="route-delete">頂点を削除</button>' : ''}`
           : `<button type="button" class="primary" data-route-action="edit">${hasRoute ? '経路を編集' : '経路を描く'}</button>`}
         ${hasRoute ? '<button type="button" data-route-action="delete" class="route-delete">経路を削除</button>' : ''}
         ${deletedRoute?.unit === unit ? '<button type="button" data-route-action="undo">削除を戻す</button>' : ''}
@@ -147,12 +163,11 @@ function showSetup(): void {
     if (!unit || !action) return;
     if (action === 'edit' || action === 'add') {
       editRoute(unit, action === 'add' || unit.path.length === 0);
-    } else if (action === 'done') {
-      selectUnit(unit);
-    } else if (action === 'delete') {
+    } else if (action === 'delete' || (action === 'delete-vertex' && activeVertex !== undefined)) {
       deletedRoute = { unit, path: unit.path };
-      unit.path = [];
-      selectUnit(unit);
+      unit.path = action === 'delete' ? [] : unit.path.filter((_, index) => index !== activeVertex);
+      activeVertex = undefined;
+      if (!unit.path.length) selectUnit(unit);
     } else if (action === 'undo' && deletedRoute?.unit === unit) {
       unit.path = deletedRoute.path;
       deletedRoute = undefined;
@@ -168,6 +183,20 @@ function showSetup(): void {
     renderPanel();
     draw();
   };
+
+  function closeRouteEditor(): void {
+    if (mode.kind !== 'draw' || drag) return;
+    exitRouteEditor();
+    renderRouteControls();
+    draw();
+  }
+
+  routeEditor.addEventListener('pointerleave', (ev) => {
+    if (ev.pointerType !== 'touch') closeRouteEditor();
+  });
+  document.addEventListener('pointerdown', (ev) => {
+    if (ev.target instanceof Node && !routeEditor.contains(ev.target)) closeRouteEditor();
+  }, { signal: setupListeners.signal });
 
   function draw(): void {
     drawField(ctx, view, ['player']);
@@ -192,13 +221,13 @@ function showSetup(): void {
     }
     if (editing && editingPath) {
       ctx.save();
-      ctx.fillStyle = '#fff';
       ctx.strokeStyle = orderColor(editing.id);
       ctx.lineWidth = 2;
       for (const [index, point] of editingPath.entries()) {
         const endpoint = index === editingPath.length - 1;
         if (endpoint && draft?.end) continue;
         const p = view.toScreen(point);
+        ctx.fillStyle = index === activeVertex ? orderColor(editing.id) : '#fff';
         ctx.beginPath();
         ctx.arc(p.x, p.y, endpoint ? 4 : 6, 0, Math.PI * 2);
         ctx.fill();
@@ -218,7 +247,7 @@ function showSetup(): void {
     hint.textContent = placing
       ? '線の行き先をタップするか、ドラッグして指定します。'
       : editing
-        ? '丸印をドラッグすると曲がり角が動きます。終点からドラッグすると直線を追加できます。'
+        ? '線の途中をタップして頂点を追加。丸印はドラッグで移動、タップで選択。変更は自動で保存されます。'
         : '部隊をドラッグして配置を移動。空き地をドラッグすると複数選択できます（Shift で追加）。';
   }
 
@@ -254,27 +283,37 @@ function showSetup(): void {
     return dist(anchor, end) > 0.05 ? end : undefined;
   };
 
+  function routeSegmentAt(unit: UnitSetup, p: Vec, limit: number) {
+    let nearest: { index: number; point: Vec; gap: number } | undefined;
+    let from = unit.pos;
+    for (const [index, end] of unit.path.entries()) {
+      const delta = sub(end, from);
+      const offset = sub(p, from);
+      const lengthSquared = delta.x ** 2 + delta.y ** 2;
+      if (lengthSquared > EPS ** 2) {
+        const fraction = Math.min(1, Math.max(0, (offset.x * delta.x + offset.y * delta.y) / lengthSquared));
+        const point = { x: from.x + delta.x * fraction, y: from.y + delta.y * fraction };
+        const gap = dist(p, point);
+        if (gap < limit) {
+          nearest = { index, point, gap };
+          limit = gap;
+        }
+      }
+      from = end;
+    }
+    return nearest;
+  }
+
   function routeAt(p: Vec): UnitSetup | undefined {
     if (!fieldLines.route) return undefined;
     let nearest: UnitSetup | undefined;
     let distance = fieldDistance(12);
     // 等距離なら、盤面で上に描かれた経路を選ぶ。
     for (const unit of [...plan.army.units].reverse()) {
-      let from = unit.pos;
-      for (const end of unit.path) {
-        const delta = sub(end, from);
-        const point = sub(p, from);
-        const lengthSquared = delta.x ** 2 + delta.y ** 2;
-        if (lengthSquared > EPS ** 2) {
-          const fraction = Math.min(1, Math.max(0, (point.x * delta.x + point.y * delta.y) / lengthSquared));
-          const gap = Math.hypot(point.x - delta.x * fraction, point.y - delta.y * fraction);
-          if (gap < distance) {
-            nearest = unit;
-            distance = gap;
-          }
-        }
-        from = end;
-      }
+      const segment = routeSegmentAt(unit, p, distance);
+      if (!segment) continue;
+      nearest = unit;
+      distance = segment.gap;
     }
     return nearest;
   }
@@ -299,6 +338,40 @@ function showSetup(): void {
     return distance <= dist(p, endpoint) ? nearest : undefined;
   }
 
+  function editRouteAt(p: Vec): void {
+    const editing = editingUnit();
+    if (!editing) return;
+    const endpoint = editing.path.at(-1);
+    if (endpoint && dist(endpoint, p) <= fieldDistance(14)) {
+      activeVertex = editing.path.length - 1;
+      return;
+    }
+    const unit = unitAt(p);
+    const route = tappableRoute(p, unit);
+    if (route && route !== editing) {
+      editRoute(route);
+      return;
+    }
+    if (unit && unitBodyContains(cfg, unit.pos, initialHeading(unit.pos, unit.path, 'player'), p)) {
+      selectUnit(unit);
+      return;
+    }
+    const segment = routeSegmentAt(editing, p, fieldDistance(12));
+    if (segment) {
+      const start = editing.path[segment.index - 1] ?? editing.pos;
+      const end = editing.path[segment.index];
+      if (dist(start, segment.point) > 0.05 && dist(end, segment.point) > 0.05) {
+        const path = [...editing.path];
+        path.splice(segment.index, 0, segment.point);
+        updateRoute(editing, path);
+        activeVertex = segment.index;
+      }
+      return;
+    }
+    if (unit) selectUnit(unit);
+    else exitRouteEditor();
+  }
+
   canvas.addEventListener('pointerdown', (ev) => {
     if (!ev.isPrimary || ev.button !== 0) return;
     canvas.setPointerCapture(ev.pointerId);
@@ -313,6 +386,7 @@ function showSetup(): void {
       } else {
         const point = editing.path[waypoint];
         drag = { kind: 'waypoint', index: waypoint, offset: sub(point, p), point };
+        activeVertex = waypoint;
       }
       draw();
       return;
@@ -372,19 +446,27 @@ function showSetup(): void {
         const end = routeDestination(drag.anchor, p);
         const editing = editingUnit();
         if (end && editing) {
-          editing.path.push(end);
+          updateRoute(editing, [...editing.path, end]);
           mode.placing = false;
-          if (deletedRoute?.unit === editing) deletedRoute = undefined;
+          activeVertex = undefined;
         }
       } else if (!moved) {
-        const unit = unitAt(p);
-        const route = tappableRoute(p, unit);
-        if (route) editRoute(route);
-        else if (unit && unit !== editingUnit()) selectUnit(unit);
+        editRouteAt(p);
       }
     } else if (drag.kind === 'waypoint') {
       const editing = editingUnit();
-      if (editing) editing.path[drag.index] = clampField(add(p, drag.offset));
+      if (editing) {
+        const point = clampField(add(p, drag.offset));
+        if (dist(point, editing.path[drag.index]) > EPS) {
+          const path = [...editing.path];
+          path[drag.index] = point;
+          updateRoute(editing, path);
+        }
+      }
+    }
+    const bounds = routeEditor.getBoundingClientRect();
+    if (ev.clientX < bounds.left || ev.clientX > bounds.right || ev.clientY < bounds.top || ev.clientY > bounds.bottom) {
+      exitRouteEditor();
     }
     drag = null;
     commit();
@@ -464,7 +546,7 @@ function showSetup(): void {
       }),
     );
     panel.querySelector('#sel-all')!.addEventListener('click', () => {
-      mode = { kind: 'select' };
+      exitRouteEditor();
       drag = null;
       units.forEach((u) => selected.add(u.id));
       commit();
@@ -505,13 +587,14 @@ function showSetup(): void {
         return;
       }
       savePlan(plan);
+      setupListeners.abort();
       showBattle();
     });
     panel.querySelector('#reset')!.addEventListener('click', () => {
       if (!confirm('編制・配置・指示を初期状態に戻しますか？')) return;
       plan = defaultPlan();
       selected.clear();
-      mode = { kind: 'select' };
+      exitRouteEditor();
       drag = null;
       deletedRoute = undefined;
       commit();
