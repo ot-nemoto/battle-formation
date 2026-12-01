@@ -291,6 +291,24 @@ describe('段階1：戦闘コア', () => {
     expect(result.events.some((e) => e.kind === 'reactEnd' && e.unit === 'P:2' && e.target === 'E:2' && e.why === 'lost')).toBe(false);
   });
 
+  it('狼煙で援護に向かった部隊は別の敵を索敵しても追跡先を維持する', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 4.5 }, reaction: 'hold' },
+        { id: 'support', type: 'spear', pos: { x: 3, y: 4.5 }, reaction: 'advance' },
+      ]),
+      enemy: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5, y: 5.5 }, reaction: 'hold' },
+        { id: 'near', type: 'spear', pos: { x: 4, y: 5.9 }, reaction: 'hold' },
+      ]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 5, timeLimit: 4 }));
+    const reactions = result.events.filter((event) => event.kind === 'reactStart' && event.unit === 'P:support');
+    expect(reactions).toEqual([expect.objectContaining({ target: 'E:front', source: 'ripple' })]);
+    expect(result.events.some((event) => event.kind === 'reactEnd' && event.unit === 'P:support')).toBe(false);
+    expect(result.events).toContainEqual(expect.objectContaining({ kind: 'contact', a: 'P:support', b: 'E:near' }));
+  });
+
   it('決定性：同じ入力で 2 回実行すると完全一致する', () => {
     const setup = tenVsTen();
     for (const mode of ['all', 'single'] as const) {

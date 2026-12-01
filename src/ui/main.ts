@@ -5,7 +5,7 @@ import { runBattle } from '../core/simulation';
 import type { Frame, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
-import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, VIEW, View } from './render';
+import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, unitBodyContains, VIEW, View } from './render';
 import { showRules } from './rules';
 import {
   configFor, defaultPlan, FIELD_LINE_KEYS, loadFieldLines, loadPlan, saveFieldLines, savePlan,
@@ -68,7 +68,7 @@ function showSetup(): void {
   let mode: { kind: 'select' } | { kind: 'draw'; unitId: string; placing: boolean } = { kind: 'select' };
   let drag:
     | null
-    | { kind: 'move'; last: Vec }
+    | { kind: 'move'; last: Vec; route?: UnitSetup }
     | { kind: 'box'; from: Vec; to: Vec; route?: UnitSetup }
     | { kind: 'waypoint'; index: number; offset: Vec; point: Vec }
     | { kind: 'draw'; from: Vec; anchor: Vec; canExtend: boolean; moved: boolean; end?: Vec } = null;
@@ -279,6 +279,11 @@ function showSetup(): void {
     return nearest;
   }
 
+  function tappableRoute(p: Vec, unit: UnitSetup | undefined): UnitSetup | undefined {
+    if (unit && unitBodyContains(cfg, unit.pos, initialHeading(unit.pos, unit.path, 'player'), p)) return undefined;
+    return routeAt(p);
+  }
+
   function waypointAt(path: Vec[], p: Vec): number | undefined {
     const endpoint = path.at(-1);
     if (!endpoint) return undefined;
@@ -313,6 +318,7 @@ function showSetup(): void {
       return;
     }
     const u = unitAt(p);
+    const route = ev.shiftKey ? undefined : tappableRoute(p, u);
     if (u) {
       if (ev.shiftKey) {
         if (selected.has(u.id)) selected.delete(u.id);
@@ -321,10 +327,10 @@ function showSetup(): void {
         selected.clear();
         selected.add(u.id);
       }
-      drag = selected.has(u.id) ? { kind: 'move', last: p } : null;
+      drag = selected.has(u.id) ? { kind: 'move', last: p, route } : null;
     } else {
       if (!ev.shiftKey) selected.clear();
-      drag = { kind: 'box', from: p, to: p, route: ev.shiftKey ? undefined : routeAt(p) };
+      drag = { kind: 'box', from: p, to: p, route };
     }
     renderPanel();
     draw();
@@ -333,6 +339,8 @@ function showSetup(): void {
     if (!ev.isPrimary || !drag) return;
     const p = fieldPoint(ev);
     if (drag.kind === 'move') {
+      if (drag.route && dist(drag.last, p) <= fieldDistance(8)) return;
+      drag.route = undefined;
       tryMoveSelected({ x: p.x - drag.last.x, y: p.y - drag.last.y });
       drag.last = p;
     } else if (drag.kind === 'box') {
@@ -349,7 +357,9 @@ function showSetup(): void {
   canvas.addEventListener('pointerup', (ev) => {
     if (!ev.isPrimary || !drag) return;
     const p = fieldPoint(ev);
-    if (drag.kind === 'box' && drag.route && dist(drag.from, p) <= fieldDistance(8)) {
+    if (drag.kind === 'move' && drag.route && dist(drag.last, p) <= fieldDistance(8)) {
+      editRoute(drag.route);
+    } else if (drag.kind === 'box' && drag.route && dist(drag.from, p) <= fieldDistance(8)) {
       editRoute(drag.route);
     } else if (drag.kind === 'box') {
       const x0 = Math.min(drag.from.x, drag.to.x), x1 = Math.max(drag.from.x, drag.to.x);
@@ -368,9 +378,9 @@ function showSetup(): void {
         }
       } else if (!moved) {
         const unit = unitAt(p);
-        const route = unit ? undefined : routeAt(p);
-        if (unit && unit !== editingUnit()) selectUnit(unit);
+        const route = tappableRoute(p, unit);
         if (route) editRoute(route);
+        else if (unit && unit !== editingUnit()) selectUnit(unit);
       }
     } else if (drag.kind === 'waypoint') {
       const editing = editingUnit();

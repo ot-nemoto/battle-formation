@@ -280,7 +280,9 @@ export class Simulation {
   private updateReaction(u: UnitState, t: number, checkRipples = true): void {
     const sight = this.cfg.sightRadius + EPS;
     const previous = u.target;
-    if (previous?.alive && dist(u.pos, previous.pos) <= sight) return;
+    if (previous?.alive && (
+      dist(u.pos, previous.pos) <= sight || (u.targetFromRipple && u.reaction === 'advance')
+    )) return;
 
     // 同距離なら処理順が先の敵を選ぶ
     let target: UnitState | null = null;
@@ -296,9 +298,7 @@ export class Simulation {
 
     let fromRipple = false;
     if (checkRipples && !target && u.warnings.size > 0 && !this.nextPathPoint(u)) {
-      // 援護に向かった部隊は同じ敵を追い続ける。
-      if (u.targetFromRipple && previous?.alive &&
-          (u.reaction === 'advance' || (u.warnings.get(previous) ?? 0) > t + EPS)) {
+      if (u.targetFromRipple && previous?.alive && (u.warnings.get(previous) ?? 0) > t + EPS) {
         target = previous;
       } else {
         for (const [enemy, until] of u.warnings) {
