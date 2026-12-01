@@ -277,7 +277,7 @@ export class Simulation {
     return this.contactStart.get(key) ?? Number.MAX_SAFE_INTEGER;
   }
 
-  private updateReaction(u: UnitState, t: number): void {
+  private updateReaction(u: UnitState, t: number, checkRipples = true): void {
     const sight = this.cfg.sightRadius + EPS;
     const previous = u.target;
     if (previous?.alive && dist(u.pos, previous.pos) <= sight) {
@@ -298,7 +298,7 @@ export class Simulation {
     }
 
     let fromRipple = false;
-    if (!target && u.warnings.size > 0 && !this.nextPathPoint(u)) {
+    if (checkRipples && !target && u.warnings.size > 0 && !this.nextPathPoint(u)) {
       // 援護に向かった部隊は直接索敵できる距離まで追う。
       if (u.targetFromRipple && previous?.alive &&
           (u.reaction === 'advance' || (u.warnings.get(previous) ?? 0) > t + EPS)) {
@@ -397,7 +397,8 @@ export class Simulation {
         if (reachedWaypoint) blocked.delete(unit);
         if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
         if (reachedWaypoint) {
-          this.updateReaction(unit, endTime);
+          // 狼煙はこのステップの移動を記録した後、次の反応判定でまとめて確認する。
+          this.updateReaction(unit, endTime, false);
           if (unit.target) continue;
         }
         const delta = this.movement(unit, remaining);
@@ -592,8 +593,6 @@ export class Simulation {
     const previous = this.frames.at(-1);
     this.ripples = this.ripples.filter((signal) => {
       const expiresAt = signal.startedAt + maxRadius / speed;
-      // 最大半径に達したステップまで表示し、境界の部隊にも先に知らせる。
-      if (previous && previous.time >= expiresAt - EPS) return false;
       const sampleTime = Math.min(time, expiresAt);
       const radius = Math.min(maxRadius, (sampleTime - signal.startedAt) * speed);
       const startTime = previous?.time ?? time;
@@ -609,7 +608,8 @@ export class Simulation {
         if (enemy.alive) unit.warnings.set(enemy, Math.max(unit.warnings.get(enemy) ?? 0, until));
       }
       frames.push({ center: signal.center, radius });
-      return true;
+      // 最大半径に達したステップを処理してから消す。
+      return sampleTime < expiresAt;
     });
     return frames;
   }

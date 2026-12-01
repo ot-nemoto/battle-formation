@@ -171,6 +171,38 @@ describe('段階1：戦闘コア', () => {
     expect(result.frames.at(-1)!.units.find((u) => u.id === 'P:march')).toMatchObject({ x: 3, y: 3 });
   });
 
+  it('経路完了と同じステップで届いた狼煙も追跡先の選択に使う', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'left', type: 'spear', pos: { x: 3.7, y: 4 }, reaction: 'hold' },
+        { id: 'right', type: 'spear', pos: { x: 7.7, y: 4 }, reaction: 'hold' },
+        { id: 'march', type: 'spear', pos: { x: 4.72, y: 4 }, path: [{ x: 5.15, y: 4 }], reaction: 'advance' },
+      ]),
+      enemy: soloArmy([
+        { id: 'left', type: 'spear', pos: { x: 2.7, y: 4 }, reaction: 'hold' },
+        { id: 'right', type: 'spear', pos: { x: 6.7, y: 4 }, reaction: 'hold' },
+      ]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 1 }));
+    const reactions = result.events.filter((e) => e.kind === 'reactStart' && e.unit === 'P:march');
+    expect(reactions[0]).toMatchObject({ time: 0.55, target: 'E:right', source: 'ripple' });
+  });
+
+  it('計算ステップの境界直後に波紋が止まっても最大半径にいる部隊に届く', () => {
+    const radius = 2.400003;
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: 'front', type: 'spear', pos: { x: 5.5, y: 4 }, reaction: 'hold' },
+        { id: 'edge', type: 'spear', pos: { x: 5 + radius, y: 4 }, reaction: 'hold' },
+      ]),
+      enemy: soloArmy([{ id: 'front', type: 'spear', pos: { x: 4.5, y: 4 }, reaction: 'hold' }]),
+    };
+    const result = runBattle(setup, makeConfig({ deployDepth: 7, timeLimit: 1, battleRippleRadius: radius }));
+    expect(result.frames[13].ripples[0]?.radius).toBe(radius);
+    expect(result.frames[13].units.find((u) => u.id === 'P:edge')?.alerted).toBe(true);
+    expect(result.frames[14].ripples).toEqual([]);
+  });
+
   it('計算ステップの途中で波紋を横切った部隊にも届く', () => {
     const setup: BattleSetup = {
       player: soloArmy([
