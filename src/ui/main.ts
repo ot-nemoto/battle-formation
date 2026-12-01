@@ -159,7 +159,7 @@ function showSetup(): void {
         ? '戦場上をドラッグすると、部隊から直線を1本引きます。'
         : count === 1
           ? '終点から続けて直線を追加できます。'
-          : '曲がり角の大きい丸印をドラッグすると移動できます。終点から続けて直線を追加できます。';
+          : '曲がり角の大きい丸印をドラッグすると移動できます。それ以外をドラッグすると終点から直線を追加します。';
     } else {
       hint.textContent = 'クリックで部隊を選択（Shift で追加）、空き地をドラッグで範囲選択、選択中の部隊をドラッグで移動（配置範囲内のみ）。';
     }
@@ -197,16 +197,18 @@ function showSetup(): void {
   };
 
   function waypointAt(path: Vec[], p: Vec): number | undefined {
+    const endpoint = path.at(-1);
+    if (!endpoint) return undefined;
     let nearest: number | undefined;
     let distance = 14 / VIEW.scale;
-    // 終点が最も近ければ、そのまま次の区間を引ける。
-    for (let index = path.length - 1; index >= 0; index--) {
+    for (let index = path.length - 2; index >= 0; index--) {
       const gap = dist(p, path[index]);
       if (gap >= distance) continue;
       nearest = index;
       distance = gap;
     }
-    return nearest === path.length - 1 ? undefined : nearest;
+    // 終点と同じ位置でも、中間点をつかんで離せる。
+    return distance <= dist(p, endpoint) ? nearest : undefined;
   }
 
   canvas.addEventListener('pointerdown', (ev) => {

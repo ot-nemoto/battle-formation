@@ -268,6 +268,29 @@ describe('段階1：戦闘コア', () => {
     expect(trackingEnds).toEqual([expect.objectContaining({ why: 'destroyed' })]);
   });
 
+  it('狼煙で追い始めた敵は直接索敵を挟んでも援護の追跡を続ける', () => {
+    const setup: BattleSetup = {
+      player: soloArmy([
+        { id: '0', type: 'spear', pos: { x: 3.494, y: 4.358 }, reaction: 'advance' },
+        { id: '1', type: 'spear', pos: { x: 4.353, y: 5.382 }, reaction: 'retreat' },
+        { id: '2', type: 'spear', pos: { x: 2.999, y: 5.468 }, reaction: 'advance' },
+        { id: '3', type: 'spear', pos: { x: 6.201, y: 5.111 }, reaction: 'hold' },
+      ]),
+      enemy: soloArmy([
+        { id: '0', type: 'spear', pos: { x: 6.134, y: 4.616 }, reaction: 'hold' },
+        { id: '1', type: 'spear', pos: { x: 7.018, y: 6.021 }, reaction: 'advance' },
+        { id: '2', type: 'spear', pos: { x: 5.453, y: 5.867 }, reaction: 'advance' },
+        { id: '3', type: 'spear', pos: { x: 4.804, y: 4.453 }, reaction: 'hold' },
+      ]),
+    };
+    const cfg = makeConfig({ deployDepth: 7, dt: 0.1, unitStrength: 100, battleRippleRadius: 4, battleAlertDuration: 0.5, timeLimit: 5 });
+    const result = runBattle(setup, cfg);
+    expect(result.events).toContainEqual(expect.objectContaining({
+      kind: 'reactStart', unit: 'P:2', target: 'E:2', source: 'ripple',
+    }));
+    expect(result.events.some((e) => e.kind === 'reactEnd' && e.unit === 'P:2' && e.target === 'E:2' && e.why === 'lost')).toBe(false);
+  });
+
   it('決定性：同じ入力で 2 回実行すると完全一致する', () => {
     const setup = tenVsTen();
     for (const mode of ['all', 'single'] as const) {

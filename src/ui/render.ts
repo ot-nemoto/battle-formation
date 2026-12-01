@@ -239,15 +239,11 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
   if (path.length === 0) return;
   const origin = view.toScreen(start);
   const points = [origin];
-  let routeLength = 0;
   for (const point of path) {
     const next = view.toScreen(point);
     const previous = points[points.length - 1];
     const distance = Math.hypot(next.x - previous.x, next.y - previous.y);
-    if (distance >= 0.01) {
-      points.push(next);
-      routeLength += distance;
-    }
+    if (distance >= 0.01) points.push(next);
   }
   if (points.length < 2) return;
 
@@ -256,7 +252,6 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
   const dx = end.x - previous.x, dy = end.y - previous.y;
   const length = Math.hypot(dx, dy);
   const headDepth = Math.min(1, length / 24);
-  const widthFactor = Math.min(1, routeLength / 24) * widthScale;
   const stem = new Path2D();
   stem.moveTo(origin.x, origin.y);
   for (const point of points.slice(1, -1)) stem.lineTo(point.x, point.y);
@@ -267,7 +262,7 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
   const tint = [16, 8, 0].map((shift) => Math.round(255 * 0.83 + ((rgb >> shift) & 255) * 0.17));
   const paint = (paintColor: string, width: number, tip: number, base: number, halfHeight: number) => {
     ctx.strokeStyle = ctx.fillStyle = paintColor;
-    ctx.lineWidth = width * widthFactor;
+    ctx.lineWidth = width * widthScale;
     ctx.stroke(stem);
     ctx.beginPath();
     ctx.arc(origin.x, origin.y, ctx.lineWidth / 2, 0, 2 * Math.PI);
@@ -275,7 +270,7 @@ export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec,
     ctx.save();
     ctx.translate(end.x, end.y);
     ctx.rotate(Math.atan2(dy, dx));
-    ctx.scale(headDepth, widthFactor);
+    ctx.scale(headDepth, widthScale);
     ctx.beginPath();
     ctx.moveTo(tip, 0);
     ctx.lineTo(base, -halfHeight);
