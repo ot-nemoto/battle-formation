@@ -1,8 +1,8 @@
 import './style.css';
 import { EPS } from '../core/config';
 import { add, dist, initialHeading, sub } from '../core/geometry';
-import { runBattle } from '../core/simulation';
-import type { Frame, MarchStart, MarchWaypoint, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
+import { runBattle, type MarchEvent } from '../core/simulation';
+import type { Frame, MarchStart, MarchWait, MarchWaypoint, Reaction, Side, UnitSetup, UnitType, Vec } from '../core/types';
 import { deployRange, validateArmyForMatch } from '../core/validate';
 import { getPreset, PRESETS } from '../data/presets';
 import { drawArrow, drawBattleAlert, drawBattleRipple, drawUnitRanges, drawField, drawUnit, MARCH_ROUTE_COLOR, ORDER_COLORS, fieldLegend, setupCanvas, TYPE_NAME, unitBodyContains, VIEW, View } from './render';
@@ -110,7 +110,7 @@ function showSetup(): void {
     <h1>自動配置戦略ゲーム（試作）— 設定</h1>
     ${RULES_LINK}
     <div class="layout setup-layout" id="route-editor">
-      <div class="setup-board" style="width:${view.size}px">
+      <div class="game-board" style="width:${view.size}px">
         ${fieldLineControls()}
         <canvas id="field"></canvas>
         <p class="hint" id="hint"></p>
@@ -1217,6 +1217,7 @@ function showBattle(): void {
     ...setup.enemy.units.map((unit, index) => [`E:${unit.id}`, `敵 ${unitLabel(unit, index)}`] as const),
   ]);
   const battlePlaces = new Map<string, Map<string, string>>();
+  const battleUnits = new Map<string, UnitSetup>();
   for (const [prefix, army] of [['P:', setup.player], ['E:', setup.enemy]] as const) {
     for (const unit of army.units) {
       const names = new Map<string, string>();
@@ -1224,6 +1225,7 @@ function showBattle(): void {
         if (point.id) names.set(point.id, waypointLabel(point, index));
       });
       battlePlaces.set(prefix + unit.id, names);
+      battleUnits.set(prefix + unit.id, unit);
     }
   }
   let result = runBattle(setup, cfg);
@@ -1239,7 +1241,7 @@ function showBattle(): void {
     <h1>自動配置戦略ゲーム（試作）— 戦闘</h1>
     ${RULES_LINK}
     <div class="layout">
-      <div>
+      <div class="game-board" style="width:${view.size}px">
         ${fieldLineControls(true)}
         <canvas id="field"></canvas>
         <p class="hint">${fieldLegend(cfg)}　橙の波紋＝狼煙、！＝危機を感知</p>
@@ -1263,6 +1265,19 @@ function showBattle(): void {
         </section>
         <section id="march-waits" hidden></section>
         <section id="result" class="result"></section>
+        <section aria-labelledby="march-history-title">
+          <h2 id="march-history-title">部隊の行動履歴</h2>
+          <label for="history-unit">部隊</label>
+          <select id="history-unit">
+            ${([['P:', '味方', setup.player], ['E:', '敵', setup.enemy]] as const).map(([prefix, label, army]) => `
+              <optgroup label="${label}">${army.units.map((unit) => {
+                const id = prefix + unit.id;
+                return `<option value="${esc(id)}">${esc(unitNames.get(id) ?? id)}</option>`;
+              }).join('')}</optgroup>`).join('')}
+          </select>
+          <p id="history-empty" class="small">この部隊の行動はまだ記録されていません。</p>
+          <ol id="history-events" class="history-events" aria-label="行動履歴"></ol>
+        </section>
         <section>
           <button id="rerun">同じ設定で再実行</button>
           <button id="back">設定に戻る</button>
@@ -1278,6 +1293,64 @@ function showBattle(): void {
   const playBtn = document.getElementById('play') as HTMLButtonElement;
   const seek = document.getElementById('seek') as HTMLInputElement;
   const resultBox = document.getElementById('result')!;
+  const historyUnit = document.getElementById('history-unit') as HTMLSelectElement;
+  const historyEvents = document.getElementById('history-events')!;
+  const historyEmpty = document.getElementById('history-empty')!;
+  historyUnit.value = `P:${(setup.player.units.find((unit) => unit.path.length) ?? setup.player.units[0]).id}`;
+
+  function waitLabel(wait: MarchWait): string {
+    if ('remaining' in wait) {
+      return `${wait.kind === 'departure' ? '出発' : '再出発'}まであと ${wait.remaining.toFixed(2)} 秒`;
+    }
+    const ally = unitNames.get(wait.allyId) ?? '指定した味方';
+    const place = wait.kind === 'arrival' ? battlePlaces.get(wait.allyId)?.get(wait.waypointId) : undefined;
+    const reason = wait.kind === 'contact' ? `${ally}の接敵を待機中`
+      : `${ally}の「${place ?? '削除された地点'}」到着を待機中`;
+    return wait.fallbackRemaining === undefined ? reason : `${reason}（合図なしならあと ${wait.fallbackRemaining.toFixed(2)} 秒）`;
+  }
+
+  function historyLabel(event: MarchEvent): string {
+    if (event.kind === 'interrupt') {
+      const target = unitNames.get(event.target) ?? '敵部隊';
+      return `${event.source === 'ripple' ? '狼煙で検知' : '索敵で発見'}（${target}）・経路を中断して「${REACTION_LABEL[event.reaction]}」`;
+    }
+    const index = event.kind === 'wait' ? event.waypointIndex - 1 : event.waypointIndex;
+    const unit = battleUnits.get(event.unit);
+    const point = unit?.path[index];
+    const place = point ? waypointLabel(point, index) : '初期位置';
+    if (event.kind === 'wait') {
+      const plannedPosition = point ?? unit?.pos;
+      const location = plannedPosition && dist(event.position, plannedPosition) <= EPS ? `「${place}」` : '現在地';
+      const reason = event.fixed && event.wait.kind === 'waypoint'
+        ? `到着後の待機・残り ${event.wait.remaining.toFixed(2)} 秒` : waitLabel(event.wait);
+      return `${location}で待機開始・${reason}`;
+    }
+    return event.kind === 'arrive' ? `「${place}」に到着` : `「${place}」へ出発`;
+  }
+
+  const historyStep = (time: number) => Math.round(time / cfg.dt);
+  let historyThrough = 0;
+  let shownHistory = 0;
+  let selectedHistory: MarchEvent[] = [];
+
+  function resetHistory(): void {
+    selectedHistory = result.marchEvents.filter((event) => event.unit === historyUnit.value)
+      .sort((a, b) => historyStep(a.time) - historyStep(b.time));
+    shownHistory = 0;
+    historyEvents.replaceChildren();
+  }
+
+  function renderHistory(step: number): void {
+    historyThrough = Math.max(historyThrough, step);
+    while (shownHistory < selectedHistory.length && historyStep(selectedHistory[shownHistory].time) <= historyThrough) {
+      const event = selectedHistory[shownHistory++];
+      historyEvents.insertAdjacentHTML('beforeend', `<li><button type="button" data-history-step="${historyStep(event.time)}">
+        <span>${event.time.toFixed(2)} 秒</span><span>${esc(historyLabel(event))}</span></button></li>`);
+    }
+    historyEmpty.hidden = shownHistory > 0;
+  }
+
+  resetHistory();
   bindFieldLineControls(render);
 
   const lastIndex = () => result.frames.length - 1;
@@ -1300,7 +1373,9 @@ function showBattle(): void {
     for (const u of f.units) {
       if (u.alerted && !u.engaged) drawBattleAlert(ctx, view, u);
     }
-    for (const u of f.units) drawUnit(ctx, view, u, u.heading, u.side, u.type, u.strength);
+    for (const u of f.units) {
+      drawUnit(ctx, view, u, u.heading, u.side, u.type, u.strength, { selected: u.id === historyUnit.value });
+    }
 
     clock.textContent = `経過 ${f.time.toFixed(2)} 秒 ／ 制限 ${cfg.timeLimit} 秒`;
     const sum = (s: Side) => f.units.filter((u) => u.side === s).reduce((a, u) => a + u.strength, 0);
@@ -1313,22 +1388,14 @@ function showBattle(): void {
     for (const unit of f.units) {
       const wait = unit.marchWait;
       if (!wait) continue;
-      let reason: string;
-      if ('remaining' in wait) {
-        reason = `${wait.kind === 'departure' ? '出発' : '再出発'}まであと ${wait.remaining.toFixed(2)} 秒`;
-      } else {
-        const ally = unitNames.get(wait.allyId) ?? '指定した味方';
-        const place = wait.kind === 'arrival' ? battlePlaces.get(wait.allyId)?.get(wait.waypointId) : undefined;
-        reason = wait.kind === 'contact' ? `${ally}の接敵を待機中`
-          : `${ally}の「${place ?? '削除された地点'}」到着を待機中`;
-        if (wait.fallbackRemaining !== undefined) reason += `（合図なしならあと ${wait.fallbackRemaining.toFixed(2)} 秒）`;
-      }
-      waits.push(`<li>${unitNames.get(unit.id)}　${esc(reason)}</li>`);
+      waits.push(`<li>${unitNames.get(unit.id)}　${esc(waitLabel(wait))}</li>`);
     }
     marchWaits.hidden = waits.length === 0;
     marchWaits.innerHTML = waits.length ? `<h2>進軍待機中</h2><ul class="march-waits">${waits.join('')}</ul>` : '';
     seek.max = String(lastIndex());
-    seek.value = String(Math.round(f.time / cfg.dt));
+    const step = historyStep(f.time);
+    seek.value = String(step);
+    renderHistory(step);
     playBtn.textContent = playing ? '一時停止' : '再生';
 
     const atEnd = f === result.frames[lastIndex()];
@@ -1371,6 +1438,17 @@ function showBattle(): void {
     playT = Number(seek.value) * cfg.dt;
     playing = false;
   });
+  historyUnit.addEventListener('change', () => {
+    resetHistory();
+    render();
+  });
+  historyEvents.addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-history-step]');
+    if (!button) return;
+    playT = Number(button.dataset.historyStep) * cfg.dt;
+    playing = false;
+    render();
+  });
   document.getElementById('rerun')!.addEventListener('click', () => {
     result = runBattle(setup, cfg);
     const fp = JSON.stringify(result);
@@ -1378,6 +1456,8 @@ function showBattle(): void {
     fingerprint = fp;
     playT = 0;
     playing = true;
+    historyThrough = 0;
+    resetHistory();
   });
   document.getElementById('back')!.addEventListener('click', () => {
     cancelAnimationFrame(raf);

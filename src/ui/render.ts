@@ -38,7 +38,6 @@ export function setupCanvas(canvas: HTMLCanvasElement, view: View): CanvasRender
   canvas.width = view.size * dpr;
   canvas.height = view.size * dpr;
   canvas.style.width = `${view.size}px`;
-  canvas.style.height = `${view.size}px`;
   const ctx = canvas.getContext('2d')!;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return ctx;
