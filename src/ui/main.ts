@@ -712,9 +712,10 @@ function showSetup(): void {
   function pickArrival(p: Vec): void {
     const editing = editingUnit();
     if (!editing) return;
+    const radius = fieldDistance(14);
     arrivalOptions = plan.army.units.flatMap((unit) => {
       if (unit === editing) return [];
-      return Array.from(waypointHits(unit, p), ({ index }) => ({ unit, index })).reverse();
+      return unit.path.flatMap((point, index) => dist(point, p) < radius ? [{ unit, index }] : []);
     });
     if (arrivalOptions.length === 1) chooseArrival(arrivalOptions[0]);
     else renderRouteControls();

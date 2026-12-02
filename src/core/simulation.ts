@@ -391,8 +391,8 @@ export class Simulation {
       : { kind: 'arrival', allyId, waypointId: condition.waypointId, fallbackRemaining };
   }
 
-  private nextPathPoint(u: UnitState, time: number): Vec | undefined {
-    if (this.marchWait(u, time)) return undefined;
+  private nextPathPoint(u: UnitState, time: number, conditionsAt = time): Vec | undefined {
+    if (this.marchWait(u, conditionsAt)) return undefined;
     while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) {
       const point = u.path[u.pathIdx++];
       if (point.id) {
@@ -401,8 +401,9 @@ export class Simulation {
         // 現在地と同じ頂点も、全隊が確認できる次のステップから合図にする。
         if (!reached.has(point.id)) reached.set(point.id, Math.max(time, (this.steps + 1) * this.cfg.dt));
       }
-      u.resumeAt = time + (point.wait ?? 0);
-      if (this.marchWait(u, time)) return undefined;
+      const wait = point.wait ?? 0;
+      u.resumeAt = wait > EPS ? time + wait : 0;
+      if (this.marchWait(u, conditionsAt)) return undefined;
     }
     return u.path[u.pathIdx];
   }
@@ -447,18 +448,17 @@ export class Simulation {
           continue;
         }
         const waypoint = unit.pathIdx;
-        if (!unit.target) this.nextPathPoint(unit, endTime);
+        // 到着時刻を記録し、次の区間へ進めるかはステップ開始時の条件で判定する。
+        if (!unit.target) this.nextPathPoint(unit, endTime, this.time);
         const reachedWaypoint = unit.pathIdx !== waypoint;
         if (reachedWaypoint) blocked.delete(unit);
         if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
         if (reachedWaypoint) {
-          // このステップ中に成立した合図には、次のステップから従う。
-          if (unit.path.slice(waypoint, unit.pathIdx).some((point) => this.conditionWait(unit, point.next, this.time, 'waypoint'))) continue;
           // 狼煙はこのステップの移動を記録した後、次の反応判定でまとめて確認する。
           this.updateReaction(unit, endTime, false);
           if (unit.target) continue;
         }
-        const delta = this.movement(unit, remaining, endTime);
+        const delta = this.movement(unit, remaining, this.time);
         if (delta) {
           next.push({ unit, delta, remaining });
           continues ||= reachedWaypoint;
@@ -471,7 +471,7 @@ export class Simulation {
     // 前の部隊が経由点を越えた後も直進できない場合にだけ回り込む。
     for (const move of blocked.values()) {
       this.detourAroundAlly(move);
-      if (!move.unit.target) this.nextPathPoint(move.unit, endTime);
+      if (!move.unit.target) this.nextPathPoint(move.unit, endTime, this.time);
       if (this.atGoal(move.unit)) arrived.add(move.unit);
     }
     return arrived;

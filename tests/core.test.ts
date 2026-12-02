@@ -344,6 +344,27 @@ describe('進軍のタイミング', () => {
     expect(at(15).x).toBeCloseTo(2);
   });
 
+  it('同じ位置にある後続の頂点への到着も、成立した合図を次のステップで受けてから記録する', () => {
+    const player = soloArmy([
+      { id: 'leader', type: 'spear', pos: { x: 1, y: 2 }, path: [{ x: 1, y: 2.02, id: 'A' }] },
+      { id: 'relay', type: 'spear', pos: { x: 3, y: 2 }, path: [
+        { x: 3, y: 2.02, next: { kind: 'arrival', allyId: 'leader', waypointId: 'A' } },
+        { x: 3, y: 2.02, id: 'B' },
+      ] },
+      { id: 'support', type: 'spear', pos: { x: 5, y: 2 }, path: [{ x: 5, y: 3 }],
+        marchStart: { kind: 'arrival', allyId: 'relay', waypointId: 'B' } },
+    ]);
+    const enemy = soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 }, reaction: 'hold' }]);
+    const cfg = makeConfig({ speed: 1, timeLimit: 0.2 });
+    for (const units of [player.units, [...player.units].reverse()]) {
+      const result = runBattle({ player: { units }, enemy }, cfg);
+      const at = (frame: number) => result.frames[frame].units.find((unit) => unit.id === 'P:support')!;
+      expect(at(1)).toMatchObject({ y: 2, marchWait: { kind: 'arrival', waypointId: 'B' } });
+      expect(at(2).y).toBe(2);
+      expect(at(3).y).toBeCloseTo(2.05);
+    }
+  });
+
   it('現在地と重なる頂点の到着合図も部隊の処理順でずれない', () => {
     const setup: BattleSetup = {
       player: soloArmy([
