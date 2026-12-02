@@ -87,7 +87,7 @@ function showSetup(): void {
   let mode: { kind: 'select' } | { kind: 'draw'; unitId: string; placing: boolean } = { kind: 'select' };
   let drag:
     | null
-    | { kind: 'move'; last: Vec }
+    | { kind: 'move'; last: Vec; route?: RouteHit }
     | { kind: 'box'; from: Vec; to: Vec; enemy?: UnitSetup }
     | { kind: 'board'; from: Vec; moved: boolean }
     | { kind: 'segment'; hit: RouteHit; from: Vec; point?: Vec }
@@ -217,16 +217,21 @@ function showSetup(): void {
     if (deletedRoute?.unit === unit) deletedRoute = undefined;
   }
 
-  function selectSegment({ unit, index, point }: RouteHit): void {
-    editRoute(unit);
-    activeVertex = index > 0 ? index - 1 : undefined;
+  function canInsertVertex({ unit, index, point }: RouteHit): boolean {
     const start = unit.path[index - 1] ?? unit.pos;
-    if (dist(start, point) > 0.05 && dist(unit.path[index], point) > 0.05) {
-      insertion = { unit, index, point };
-    }
+    return dist(start, point) > EPS && dist(unit.path[index], point) > EPS;
   }
 
-  function insertVertex({ unit, index, point }: RouteHit): void {
+  function selectSegment(hit: RouteHit): void {
+    const { unit, index } = hit;
+    editRoute(unit);
+    activeVertex = index > 0 ? index - 1 : undefined;
+    if (canInsertVertex(hit)) insertion = hit;
+  }
+
+  function insertVertex(hit: RouteHit): void {
+    if (!canInsertVertex(hit)) return;
+    const { unit, index, point } = hit;
     const path = [...unit.path];
     path.splice(index, 0, point);
     updateRoute(unit, path);
@@ -861,7 +866,7 @@ function showSetup(): void {
     const u = unitAt(p);
     const enemy = !editing && (u || ev.shiftKey) ? undefined : enemyAt(p);
     const route = !editing && ev.shiftKey ? undefined : routeForGesture(p, u, enemy, editing);
-    if (route) {
+    if (route && (editing || !u)) {
       selectSegment(route);
       drag = { kind: 'segment', hit: route, from: p };
     } else if (editing) {
@@ -875,7 +880,7 @@ function showSetup(): void {
         selected.clear();
         selected.add(u.id);
       }
-      drag = selected.has(u.id) ? { kind: 'move', last: p } : null;
+      drag = selected.has(u.id) ? { kind: 'move', last: p, route } : null;
     } else {
       if (!ev.shiftKey && !enemy) selected.clear();
       drag = { kind: 'box', from: p, to: p, enemy };
@@ -887,6 +892,8 @@ function showSetup(): void {
     if (!ev.isPrimary || !drag) return;
     const p = fieldPoint(ev);
     if (drag.kind === 'move') {
+      if (drag.route && dist(drag.last, p) <= fieldDistance(8)) return;
+      drag.route = undefined;
       tryMoveSelected({ x: p.x - drag.last.x, y: p.y - drag.last.y });
       drag.last = p;
     } else if (drag.kind === 'box') {
@@ -900,7 +907,7 @@ function showSetup(): void {
       drag.moved ||= dist(drag.from, p) > fieldDistance(5);
       if (editing && drag.moved) drag.point = clampField(add(editing.path[drag.index], sub(p, drag.from)));
     } else if (drag.kind === 'segment') {
-      if (insertion && (drag.point || dist(drag.from, p) > fieldDistance(5))) {
+      if (drag.point || dist(drag.from, p) > fieldDistance(5)) {
         drag.point = clampField(add(drag.hit.point, sub(p, drag.from)));
       }
     } else if (drag.kind === 'board') {
@@ -921,7 +928,9 @@ function showSetup(): void {
       return;
     }
     if (!drag) return;
-    if (drag.kind === 'box' && drag.enemy && dist(drag.from, p) <= fieldDistance(8)) {
+    if (drag.kind === 'move' && drag.route && dist(drag.last, p) <= fieldDistance(8)) {
+      selectSegment(drag.route);
+    } else if (drag.kind === 'box' && drag.enemy && dist(drag.from, p) <= fieldDistance(8)) {
       selectEnemy(drag.enemy);
     } else if (drag.kind === 'box') {
       const x0 = Math.min(drag.from.x, drag.to.x), x1 = Math.max(drag.from.x, drag.to.x);
@@ -943,7 +952,7 @@ function showSetup(): void {
       else if (enemy) selectEnemy(enemy);
       else exitRouteEditor();
     } else if (drag.kind === 'segment') {
-      if (insertion && (drag.point || dist(drag.from, p) > fieldDistance(5))) {
+      if (drag.point || dist(drag.from, p) > fieldDistance(5)) {
         const point = clampField(add(drag.hit.point, sub(p, drag.from)));
         insertVertex({ ...drag.hit, point });
       }
