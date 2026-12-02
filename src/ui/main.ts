@@ -24,7 +24,7 @@ const FIELD_LINE_LABELS: Record<keyof FieldLineVisibility, string> = {
   sight: '索敵範囲',
   movement: '味方の進入制限',
   combat: '戦闘範囲・交戦中',
-  route: '進軍の矢印',
+  route: '味方の進軍矢印',
   enemyRoute: '敵の進軍矢印',
   ripple: '狼煙の波紋',
 };
@@ -32,9 +32,9 @@ const FIELD_LINE_LABELS: Record<keyof FieldLineVisibility, string> = {
 function fieldLineControls(inBattle = false): string {
   return `<fieldset class="field-line-controls">
     <legend>表示する線</legend>
-    ${FIELD_LINE_KEYS.filter((key) => inBattle || (key !== 'ripple' && key !== 'enemyRoute')).map((key) => `<label>
+    ${FIELD_LINE_KEYS.filter((key) => inBattle || key !== 'ripple').map((key) => `<label>
       <input type="checkbox" name="field-line-${key}" ${fieldLines[key] ? 'checked' : ''}>
-      ${inBattle && key === 'route' ? '味方の進軍矢印' : FIELD_LINE_LABELS[key]}
+      ${FIELD_LINE_LABELS[key]}
     </label>`).join('')}
   </fieldset>`;
 }
@@ -67,15 +67,16 @@ function showSetup(): void {
   const cfg = configFor(plan);
   const view = new View(cfg);
   const selected = new Set(plan.army.units.slice(0, 1).map((unit) => unit.id));
-  const setupTabs = { orders: '部隊指示', plan: '作戦一覧', match: '対戦設定' };
+  const setupTabs = { orders: '部隊指示', enemy: '敵部隊', plan: '作戦一覧', match: '対戦設定' };
   type SetupTab = keyof typeof setupTabs;
   const tabKeys = Object.keys(setupTabs) as SetupTab[];
   let activeTab: SetupTab = 'orders';
+  let selectedEnemyId: string | undefined;
   let mode: { kind: 'select' } | { kind: 'draw'; unitId: string; placing: boolean } = { kind: 'select' };
   let drag:
     | null
     | { kind: 'move'; last: Vec; route?: UnitSetup }
-    | { kind: 'box'; from: Vec; to: Vec; route?: UnitSetup }
+    | { kind: 'box'; from: Vec; to: Vec; route?: UnitSetup; enemy?: UnitSetup }
     | { kind: 'waypoint'; index: number; offset: Vec; point: Vec }
     | { kind: 'draw'; from: Vec; anchor: Vec; moved: boolean; end?: Vec } = null;
   let deletedRoute: { unit: UnitSetup; path: MarchWaypoint[]; start?: MarchStart } | undefined;
@@ -93,7 +94,7 @@ function showSetup(): void {
         ${fieldLineControls()}
         <canvas id="field"></canvas>
         <p class="hint" id="hint"></p>
-        <p class="hint">${fieldLegend(cfg)}　色の点と矢印は各部隊の進軍ルート</p>
+        <p class="hint">${fieldLegend(cfg)}　色の点と矢印は味方の経路、ピンクの矢印は敵の経路</p>
       </div>
       <div class="panel" id="panel">
         <section class="unit-panel">
@@ -106,6 +107,7 @@ function showSetup(): void {
             <div id="unit-controls"></div>
             <div id="route-controls" class="route-controls" role="group" aria-label="進軍経路"></div>
           </div>
+          <div id="setup-enemy" role="tabpanel" aria-labelledby="tab-enemy" hidden></div>
           <div id="setup-plan" role="tabpanel" aria-labelledby="tab-plan" hidden>
             <div id="march-plan-items" class="march-plan"></div>
           </div>
@@ -139,14 +141,19 @@ function showSetup(): void {
   canvas.style.height = '';
   const panel = document.getElementById('panel')!;
   const unitControls = document.getElementById('unit-controls')!;
+  const enemyControls = document.getElementById('setup-enemy')!;
   const routeEditor = document.getElementById('route-editor')!;
   const routeControls = document.getElementById('route-controls')!;
   const hint = document.getElementById('hint')!;
   const planItems = document.getElementById('march-plan-items')!;
   bindFieldLineControls(draw);
 
-  const unitAt = (p: Vec) =>
-    [...plan.army.units].reverse().find((u) => Math.hypot(u.pos.x - p.x, u.pos.y - p.y) <= cfg.unitDiameter / 2);
+  const enemyPreset = () => getPreset(plan.presetId);
+  const enemySelection = (units: UnitSetup[]) => units.find((unit) => unit.id === selectedEnemyId) ?? units[0];
+  const hitUnit = (p: Vec, units: UnitSetup[]) =>
+    [...units].reverse().find((unit) => dist(unit.pos, p) <= cfg.unitDiameter / 2);
+  const unitAt = (p: Vec) => hitUnit(p, plan.army.units);
+  const enemyAt = (p: Vec) => hitUnit(p, enemyPreset().army.units);
 
   const editingUnit = () => {
     if (mode.kind !== 'draw') return undefined;
@@ -161,6 +168,13 @@ function showSetup(): void {
     selected.clear();
     selected.add(unit.id);
     activeTab = 'orders';
+    exitRouteEditor();
+  }
+
+  function selectEnemy(unit: UnitSetup): void {
+    drag = null;
+    selectedEnemyId = unit.id;
+    activeTab = 'enemy';
     exitRouteEditor();
   }
 
@@ -419,7 +433,9 @@ function showSetup(): void {
   }, { signal: setupListeners.signal });
 
   function draw(): void {
-    drawField(ctx, view, ['player']);
+    drawField(ctx, view, ['player', 'enemy']);
+    const enemyUnits = enemyPreset().army.units;
+    const inspectedEnemy = activeTab === 'enemy' ? enemySelection(enemyUnits) : undefined;
     const editing = editingUnit();
     const waypoint = drag?.kind === 'waypoint' ? drag : undefined;
     const editingPath = waypoint
@@ -427,15 +443,24 @@ function showSetup(): void {
       : editing?.path;
     const pathFor = (u: UnitSetup) => u === editing && editingPath ? editingPath : u.path;
     const draft = drag?.kind === 'draw' ? drag : undefined;
+    for (const u of enemyUnits) drawUnitRanges(ctx, view, u.pos, fieldLines);
     for (const u of plan.army.units) drawUnitRanges(ctx, view, u.pos, fieldLines);
+    if (fieldLines.enemyRoute) {
+      for (const u of enemyUnits) drawArrow(ctx, view, u.pos, u.path, MARCH_ROUTE_COLOR.enemy, 1.45);
+    }
     for (const u of plan.army.units) {
       if (fieldLines.route || u === editing || pickingArrival) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
     }
     if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333333');
+    for (const u of enemyUnits) {
+      drawUnit(ctx, view, u.pos, initialHeading(u.pos, u.path, 'enemy'), 'enemy', u.type, cfg.unitStrength, {
+        selected: u === inspectedEnemy,
+      });
+    }
     for (const u of plan.army.units) {
       const path = u.path.length === 0 && u === editing && draft?.end ? [draft.end] : pathFor(u);
       drawUnit(ctx, view, u.pos, initialHeading(u.pos, path, 'player'), 'player', u.type, cfg.unitStrength, {
-        selected: selected.has(u.id),
+        selected: activeTab !== 'enemy' && selected.has(u.id),
         orderColor: fieldLines.route && u.path.length > 0 ? orderColor(u.id) : undefined,
       });
     }
@@ -513,7 +538,7 @@ function showSetup(): void {
       ? '線の行き先をタップするか、ドラッグして指定します。'
       : editing
         ? '線の途中をタップして頂点を追加。丸印はドラッグで移動、タップで選択。変更は自動で保存されます。'
-        : '部隊をドラッグして配置を移動。空き地をドラッグすると複数選択できます（Shift で追加）。';
+        : '味方はドラッグで配置を移動。敵はタップで情報を確認できます。';
   }
 
   /** 選択中の部隊をまとめて delta だけ動かす（配置範囲内に収め、重なるなら動かさない） */
@@ -624,6 +649,11 @@ function showSetup(): void {
       selectUnit(unit);
       return;
     }
+    const enemy = enemyAt(p);
+    if (enemy && unitBodyContains(cfg, enemy.pos, initialHeading(enemy.pos, enemy.path, 'enemy'), p)) {
+      selectEnemy(enemy);
+      return;
+    }
     const segment = routeSegmentAt(editing, p, fieldDistance(12));
     if (segment) {
       const start = editing.path[segment.index - 1] ?? editing.pos;
@@ -642,6 +672,7 @@ function showSetup(): void {
       return;
     }
     if (unit) selectUnit(unit);
+    else if (enemy) selectEnemy(enemy);
     else exitRouteEditor();
   }
 
@@ -692,7 +723,9 @@ function showSetup(): void {
       return;
     }
     const u = unitAt(p);
-    const route = ev.shiftKey ? undefined : tappableRoute(p, u);
+    const enemy = u || ev.shiftKey ? undefined : enemyAt(p);
+    const onEnemy = enemy && unitBodyContains(cfg, enemy.pos, initialHeading(enemy.pos, enemy.path, 'enemy'), p);
+    const route = ev.shiftKey || onEnemy ? undefined : tappableRoute(p, u);
     if (u) {
       activeTab = 'orders';
       if (ev.shiftKey) {
@@ -704,8 +737,8 @@ function showSetup(): void {
       }
       drag = selected.has(u.id) ? { kind: 'move', last: p, route } : null;
     } else {
-      if (!ev.shiftKey) selected.clear();
-      drag = { kind: 'box', from: p, to: p, route };
+      if (!ev.shiftKey && !enemy) selected.clear();
+      drag = { kind: 'box', from: p, to: p, route, enemy };
     }
     renderPanel();
     draw();
@@ -720,7 +753,11 @@ function showSetup(): void {
       drag.last = p;
     } else if (drag.kind === 'box') {
       drag.to = p;
-      if (dist(drag.from, p) > fieldDistance(8)) drag.route = undefined;
+      if (dist(drag.from, p) > fieldDistance(8)) {
+        if (drag.enemy) selected.clear();
+        drag.route = undefined;
+        drag.enemy = undefined;
+      }
     } else if (drag.kind === 'waypoint') {
       drag.point = clampField(add(p, drag.offset));
     } else {
@@ -741,6 +778,8 @@ function showSetup(): void {
       editRoute(drag.route);
     } else if (drag.kind === 'box' && drag.route && dist(drag.from, p) <= fieldDistance(8)) {
       editRoute(drag.route);
+    } else if (drag.kind === 'box' && drag.enemy && dist(drag.from, p) <= fieldDistance(8)) {
+      selectEnemy(drag.enemy);
     } else if (drag.kind === 'box') {
       const x0 = Math.min(drag.from.x, drag.to.x), x1 = Math.max(drag.from.x, drag.to.x);
       const y0 = Math.min(drag.from.y, drag.to.y), y1 = Math.max(drag.from.y, drag.to.y);
@@ -784,6 +823,28 @@ function showSetup(): void {
     commit();
   });
 
+  function unitGrid(units: UnitSetup[], side: Side, isSelected: (unit: UnitSetup) => boolean): string {
+    return `<div class="unit-grid" data-side="${side}" role="group" aria-label="${side === 'enemy' ? '敵部隊を選択' : '部隊を選択'}">
+      ${units.map((unit, index) => `<button type="button" data-select-unit="${index}" aria-pressed="${isSelected(unit)}">
+        <span class="swatch" style="background:${side === 'enemy' ? MARCH_ROUTE_COLOR.enemy : orderColor(unit.id)}"></span>
+        ${unitLabel(unit, index)}</button>`).join('')}
+    </div>`;
+  }
+
+  function renderEnemyControls(): void {
+    const preset = enemyPreset();
+    const units = preset.army.units;
+    const unit = enemySelection(units);
+    enemyControls.innerHTML = `
+      <p class="enemy-preset">敵プリセット <strong>${esc(preset.name)}</strong></p>
+      ${unitGrid(units, 'enemy', (enemy) => enemy === unit)}
+      ${unit ? `<dl class="enemy-facts">
+        <div><dt>兵種</dt><dd>${TYPE_NAME[unit.type]}</dd></div>
+        <div><dt>索敵時の反応</dt><dd>${REACTION_LABEL[unit.reaction]}</dd></div>
+        <div><dt>進軍経路</dt><dd>${unit.path.length ? `${unit.path.length} 区間` : 'なし'}</dd></div>
+      </dl>` : ''}`;
+  }
+
   function renderPanel(): void {
     for (const key of tabKeys) {
       const active = activeTab === key;
@@ -794,12 +855,7 @@ function showSetup(): void {
     }
     const unit = routeUnit();
     unitControls.innerHTML = `
-      <div class="unit-grid" role="group" aria-label="部隊を選択">
-        ${plan.army.units.map((u, index) => `<button type="button" data-select-unit="${index}"
-          aria-pressed="${selected.has(u.id)}">
-          <span class="swatch" style="background:${orderColor(u.id)}"></span>
-          ${unitLabel(u, index)}</button>`).join('')}
-      </div>
+      ${unitGrid(plan.army.units, 'player', (friendly) => selected.has(friendly.id))}
       ${unit ? `<div class="unit-properties">
         <div><label for="unit-type">兵種</label> <select id="unit-type">
           ${(Object.keys(TYPE_NAME) as UnitType[]).map((type) => `<option value="${type}"
@@ -811,6 +867,7 @@ function showSetup(): void {
         </select></div>
       </div>` : ''}`;
     renderRouteControls();
+    renderEnemyControls();
     renderMarchPlan();
     panel.querySelector('#setup-errors')!.innerHTML = errors.length
       ? `<ul class="errors">${errors.map((error) => `<li>${esc(error)}</li>`).join('')}</ul>`
@@ -866,6 +923,14 @@ function showSetup(): void {
     commit();
     unitControls.querySelector<HTMLSelectElement>(`#${control.id}`)?.focus({ preventScroll: true });
   });
+  enemyControls.addEventListener('click', (ev) => {
+    const button = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-select-unit]');
+    if (!button) return;
+    selectEnemy(enemyPreset().army.units[Number(button.dataset.selectUnit)]);
+    renderPanel();
+    draw();
+    enemyControls.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  });
 
   const preset = panel.querySelector<HTMLSelectElement>('#preset')!;
   const damage = panel.querySelector<HTMLSelectElement>('#dmg')!;
@@ -879,6 +944,7 @@ function showSetup(): void {
   }
   preset.addEventListener('change', () => {
     plan.presetId = preset.value;
+    selectedEnemyId = undefined;
     commit();
   });
   damage.addEventListener('change', () => {
@@ -904,6 +970,7 @@ function showSetup(): void {
   panel.querySelector('#reset')!.addEventListener('click', () => {
     if (!confirm('部隊の配置と指示、対戦設定を初期状態に戻しますか？')) return;
     plan = defaultPlan();
+    selectedEnemyId = undefined;
     selectUnit(plan.army.units[0]);
     deletedRoute = undefined;
     renderMatchSettings();

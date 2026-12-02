@@ -125,7 +125,8 @@ canvas {
 }
 .setup-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 4px;
   margin-bottom: 12px;
   padding: 3px;
@@ -164,6 +165,32 @@ canvas {
 .unit-grid button[aria-pressed="true"] {
   border-color: #2f6fd6;
   background: #edf4ff;
+}
+.unit-grid[data-side="enemy"] button[aria-pressed="true"] {
+  border-color: #d64b79;
+  background: #fff0f4;
+}
+.panel .enemy-preset {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.enemy-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+.enemy-facts div {
+  display: flex;
+  gap: 5px;
+}
+.enemy-facts dt {
+  color: #555;
+}
+.enemy-facts dd {
+  margin: 0;
+  font-weight: bold;
 }
 .unit-grid .swatch {
   flex: 0 0 7px;
