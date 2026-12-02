@@ -382,6 +382,7 @@ function showSetup(): void {
         ${editing
           ? `${hasRoute && !placing ? '<button type="button" class="primary" data-route-action="add">＋ 終点から延ばす</button>' : ''}
              ${insertion ? '<button type="button" data-route-action="insert-vertex">＋ この区間に頂点を追加</button>' : ''}
+             ${!vertexSelected && !placing && activeVertex !== undefined ? '<button type="button" data-route-action="edit-start">出発地点を編集</button>' : ''}
              ${vertexSelected && !placing ? '<button type="button" data-route-action="delete-vertex" class="route-delete">頂点を削除</button>' : ''}`
           : `<button type="button" class="primary" data-route-action="edit">${hasRoute ? '経路を編集' : '経路を描く'}</button>`}
         ${hasRoute ? '<button type="button" data-route-action="delete" class="route-delete">経路を削除</button>' : ''}
@@ -402,6 +403,14 @@ function showSetup(): void {
     if (action === 'insert-vertex') {
       insertVertex();
       routeControls.querySelector<HTMLElement>('#waypoint-name')?.focus({ preventScroll: true });
+      return;
+    }
+    if (action === 'edit-start' && activeVertex !== undefined) {
+      vertexSelected = true;
+      insertion = undefined;
+      renderRouteControls();
+      draw();
+      routeControls.querySelector<HTMLElement>('#waypoint-name')?.focus();
       return;
     }
     if (action === 'pick' || action === 'cancel-pick') {
