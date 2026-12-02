@@ -93,6 +93,7 @@ function showSetup(): void {
     | { kind: 'draw'; from: Vec; anchor: Vec; moved: boolean; end?: Vec } = null;
   let deletedRoute: { unit: UnitSetup; path: MarchWaypoint[]; start?: MarchStart } | undefined;
   let activeVertex: number | undefined;
+  let vertexSelected = false;
   let insertion: RouteHit | undefined;
   let pickingArrival = false;
   let arrivalPointerId: number | undefined;
@@ -204,6 +205,7 @@ function showSetup(): void {
   function exitRouteEditor(): void {
     mode = { kind: 'select' };
     activeVertex = undefined;
+    vertexSelected = false;
     insertion = undefined;
     pickingArrival = false;
     arrivalPointerId = undefined;
@@ -232,6 +234,7 @@ function showSetup(): void {
     updateRoute(unit, path);
     insertion = undefined;
     activeVertex = index;
+    vertexSelected = true;
     commit();
   }
 
@@ -256,7 +259,7 @@ function showSetup(): void {
       </div>`;
     }
     const point = activeVertex === undefined ? undefined : unit.path[activeVertex];
-    const name = point ? `<label class="route-timing">地点名 <input type="text" id="waypoint-name" maxlength="20"
+    const name = point && vertexSelected ? `<label class="route-timing">地点名 <input type="text" id="waypoint-name" maxlength="20"
       placeholder="頂点 ${(activeVertex ?? 0) + 1}" value="${esc(point.name ?? '')}"></label>` : '';
     const segment = segmentLabel(unit, activeVertex ?? -1);
     if (!segment) return name;
@@ -273,8 +276,10 @@ function showSetup(): void {
     const seconds = (key: string, label: string, n: number) => `<input type="number" data-route-seconds="${key}"
       aria-label="${label}" min="0" step="0.1" value="${esc(String(n))}">`;
     const follow = point ? '次の区間' : '出発';
+    const departure = point ? waypointLabel(point, activeVertex ?? -1) : '初期位置';
     return `${name}<div class="route-timing">
       <div class="route-segment">対象区間 <strong data-route-segment>${esc(segment)}</strong></div>
+      <div>出発地点 <strong data-route-departure>${esc(departure)}</strong></div>
       <label>${follow}の合図 <select id="march-trigger">
         ${options.map(([key, label]) => `<option value="${esc(key)}" ${key === value ? 'selected' : ''}
           ${key === 'arrival' && !hasTargets && key !== value ? 'disabled' : ''}>${label}</option>`).join('')}
@@ -361,7 +366,6 @@ function showSetup(): void {
     const editing = mode.kind === 'draw';
     const placing = mode.kind === 'draw' && mode.placing;
     const hasRoute = unit.path.length > 0;
-    const vertexSelected = editing && !placing && activeVertex !== undefined;
     const title = `${unitLabel(unit, plan.army.units.indexOf(unit))}の進軍経路`;
     const section = editing && !placing ? String((activeVertex ?? -1) + 1) : '';
     routeControls.innerHTML = `
@@ -378,7 +382,7 @@ function showSetup(): void {
         ${editing
           ? `${hasRoute && !placing ? '<button type="button" class="primary" data-route-action="add">＋ 終点から延ばす</button>' : ''}
              ${insertion ? '<button type="button" data-route-action="insert-vertex">＋ この区間に頂点を追加</button>' : ''}
-             ${vertexSelected ? '<button type="button" data-route-action="delete-vertex" class="route-delete">頂点を削除</button>' : ''}`
+             ${vertexSelected && !placing ? '<button type="button" data-route-action="delete-vertex" class="route-delete">頂点を削除</button>' : ''}`
           : `<button type="button" class="primary" data-route-action="edit">${hasRoute ? '経路を編集' : '経路を描く'}</button>`}
         ${hasRoute ? '<button type="button" data-route-action="delete" class="route-delete">経路を削除</button>' : ''}
         ${deletedRoute?.unit === unit ? '<button type="button" data-route-action="undo">削除を戻す</button>' : ''}
@@ -411,11 +415,12 @@ function showSetup(): void {
     }
     if (action === 'edit' || action === 'add') {
       editRoute(unit, action === 'add' || unit.path.length === 0);
-    } else if (action === 'delete' || (action === 'delete-vertex' && activeVertex !== undefined)) {
+    } else if (action === 'delete' || (action === 'delete-vertex' && vertexSelected && activeVertex !== undefined)) {
       deletedRoute = { unit, path: unit.path };
       insertion = undefined;
       unit.path = action === 'delete' ? [] : unit.path.filter((_, index) => index !== activeVertex);
       activeVertex = undefined;
+      vertexSelected = false;
       if (!unit.path.length) {
         deletedRoute.start = unit.marchStart;
         delete unit.marchStart;
@@ -442,6 +447,8 @@ function showSetup(): void {
       }
       const segment = routeControls.querySelector('[data-route-segment]');
       if (segment) segment.textContent = segmentLabel(unit, activeVertex ?? -1) ?? '';
+      const departure = routeControls.querySelector('[data-route-departure]');
+      if (departure && activeVertex !== undefined) departure.textContent = waypointLabel(unit.path[activeVertex], activeVertex);
       savePlan(plan);
       renderMarchPlan();
       draw();
@@ -481,6 +488,7 @@ function showSetup(): void {
       } else {
         editRoute(unit);
         activeVertex = unit.path.length - 1;
+        vertexSelected = true;
       }
       renderRouteControls();
       draw();
@@ -586,7 +594,11 @@ function showSetup(): void {
       ctx.fillStyle = '#fff';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
+      ctx.moveTo(point.x, point.y - 5);
+      ctx.lineTo(point.x + 5, point.y);
+      ctx.lineTo(point.x, point.y + 5);
+      ctx.lineTo(point.x - 5, point.y);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();
@@ -612,7 +624,7 @@ function showSetup(): void {
         const endpoint = index === editingPath.length - 1;
         if (endpoint && draft?.end) continue;
         const p = view.toScreen(point);
-        ctx.fillStyle = index === activeVertex ? orderColor(editing.id) : '#fff';
+        ctx.fillStyle = vertexSelected && index === activeVertex ? orderColor(editing.id) : '#fff';
         ctx.beginPath();
         ctx.arc(p.x, p.y, endpoint ? 4 : 6, 0, Math.PI * 2);
         ctx.fill();
@@ -876,6 +888,7 @@ function showSetup(): void {
         const point = editing.path[waypoint];
         drag = { kind: 'waypoint', index: waypoint, offset: sub(point, p), point };
         activeVertex = waypoint;
+        vertexSelected = true;
         insertion = undefined;
       }
       draw();
@@ -958,6 +971,7 @@ function showSetup(): void {
           insertion = undefined;
           mode.placing = false;
           activeVertex = undefined;
+          vertexSelected = false;
         }
       } else if (!moved) {
         editRouteAt(p);
