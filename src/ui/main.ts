@@ -87,10 +87,13 @@ function showSetup(): void {
   let mode: { kind: 'select' } | { kind: 'draw'; unitId: string; placing: boolean } = { kind: 'select' };
   let drag:
     | null
-    | { kind: 'move'; last: Vec; route?: RouteHit }
-    | { kind: 'box'; from: Vec; to: Vec; route?: RouteHit; enemy?: UnitSetup }
-    | { kind: 'waypoint'; index: number; offset: Vec; point: Vec }
-    | { kind: 'draw'; from: Vec; anchor: Vec; moved: boolean; end?: Vec } = null;
+    | { kind: 'move'; last: Vec }
+    | { kind: 'box'; from: Vec; to: Vec; enemy?: UnitSetup }
+    | { kind: 'board'; from: Vec; moved: boolean }
+    | { kind: 'segment'; hit: RouteHit; from: Vec; point?: Vec }
+    | { kind: 'waypoint'; index: number; from: Vec; point: Vec; moved: boolean }
+    | { kind: 'draw'; anchor: Vec; end?: Vec } = null;
+  let lastVertexTap: { unit: UnitSetup; index: number; time: number; pointerType: string } | undefined;
   let deletedRoute: { unit: UnitSetup; path: MarchWaypoint[]; start?: MarchStart } | undefined;
   let activeVertex: number | undefined;
   let vertexSelected = false;
@@ -107,10 +110,7 @@ function showSetup(): void {
     <div class="layout setup-layout" id="route-editor">
       <div class="setup-board" style="width:${view.size}px">
         ${fieldLineControls()}
-        <div class="route-field">
-          <canvas id="field"></canvas>
-          <button type="button" id="insert-waypoint" class="insert-waypoint" aria-label="盤面の選択位置に頂点を追加" hidden>＋</button>
-        </div>
+        <canvas id="field"></canvas>
         <p class="hint" id="hint"></p>
         <p class="hint">${fieldLegend(cfg)}　色の点と矢印は味方の経路、ピンクの矢印は敵の経路</p>
       </div>
@@ -156,7 +156,6 @@ function showSetup(): void {
     </div>`;
   const canvas = document.getElementById('field') as HTMLCanvasElement;
   const ctx = setupCanvas(canvas, view);
-  const insertButton = document.querySelector<HTMLButtonElement>('#insert-waypoint')!;
   canvas.style.height = '';
   const panel = document.getElementById('panel')!;
   const unitControls = document.getElementById('unit-controls')!;
@@ -207,6 +206,7 @@ function showSetup(): void {
     activeVertex = undefined;
     vertexSelected = false;
     insertion = undefined;
+    lastVertexTap = undefined;
     pickingArrival = false;
     arrivalPointerId = undefined;
     arrivalOptions = [];
@@ -226,19 +226,28 @@ function showSetup(): void {
     }
   }
 
-  function insertVertex(): void {
-    if (!insertion || insertion.unit !== editingUnit() || pickingArrival) return;
-    const { unit, index, point } = insertion;
+  function insertVertex({ unit, index, point }: RouteHit): void {
     const path = [...unit.path];
     path.splice(index, 0, point);
     updateRoute(unit, path);
     insertion = undefined;
     activeVertex = index;
     vertexSelected = true;
-    commit();
   }
 
-  insertButton.addEventListener('click', insertVertex);
+  function deleteRoute(unit: UnitSetup, index?: number): void {
+    deletedRoute = { unit, path: unit.path };
+    insertion = undefined;
+    lastVertexTap = undefined;
+    unit.path = index === undefined ? [] : unit.path.filter((_, i) => i !== index);
+    activeVertex = undefined;
+    vertexSelected = false;
+    if (!unit.path.length) {
+      deletedRoute.start = unit.marchStart;
+      delete unit.marchStart;
+      selectUnit(unit);
+    }
+  }
 
   function timingControls(unit: UnitSetup): string {
     if (mode.kind !== 'draw' || mode.placing || !unit.path.length) return '';
@@ -400,8 +409,9 @@ function showSetup(): void {
     const action = (ev.target as HTMLElement).closest<HTMLButtonElement>('[data-route-action]')?.dataset.routeAction;
     const unit = routeUnit();
     if (!unit || !action) return;
-    if (action === 'insert-vertex') {
-      insertVertex();
+    if (action === 'insert-vertex' && insertion && !pickingArrival) {
+      insertVertex(insertion);
+      commit();
       routeControls.querySelector<HTMLElement>('#waypoint-name')?.focus({ preventScroll: true });
       return;
     }
@@ -425,16 +435,7 @@ function showSetup(): void {
     if (action === 'edit' || action === 'add') {
       editRoute(unit, action === 'add' || unit.path.length === 0);
     } else if (action === 'delete' || (action === 'delete-vertex' && vertexSelected && activeVertex !== undefined)) {
-      deletedRoute = { unit, path: unit.path };
-      insertion = undefined;
-      unit.path = action === 'delete' ? [] : unit.path.filter((_, index) => index !== activeVertex);
-      activeVertex = undefined;
-      vertexSelected = false;
-      if (!unit.path.length) {
-        deletedRoute.start = unit.marchStart;
-        delete unit.marchStart;
-        selectUnit(unit);
-      }
+      deleteRoute(unit, action === 'delete' ? undefined : activeVertex);
     } else if (action === 'undo' && deletedRoute?.unit === unit) {
       unit.path = deletedRoute.path;
       if (deletedRoute.start) unit.marchStart = deletedRoute.start;
@@ -548,6 +549,7 @@ function showSetup(): void {
     if (ev.pointerType !== 'touch' && !pickingArrival) closeRouteEditor();
   });
   document.addEventListener('pointerdown', (ev) => {
+    if (ev.target !== canvas) lastVertexTap = undefined;
     if (ev.target instanceof Node && !routeEditor.contains(ev.target)) closeRouteEditor();
   }, { signal: setupListeners.signal });
   window.addEventListener('resize', draw, { signal: setupListeners.signal });
@@ -558,9 +560,12 @@ function showSetup(): void {
     const inspectedEnemy = activeTab === 'enemy' ? enemySelection(enemyUnits) : undefined;
     const editing = editingUnit();
     const waypoint = drag?.kind === 'waypoint' ? drag : undefined;
-    const editingPath = waypoint
-      ? editing?.path.map((point, index) => index === waypoint.index ? { ...point, ...waypoint.point } : point)
-      : editing?.path;
+    const segment = drag?.kind === 'segment' ? drag : undefined;
+    const editingPath = editing && [...editing.path];
+    if (editingPath && waypoint) {
+      editingPath[waypoint.index] = { ...editingPath[waypoint.index], ...waypoint.point };
+    }
+    if (editingPath && segment?.point) editingPath.splice(segment.hit.index, 0, segment.point);
     const pathFor = (u: UnitSetup) => u === editing && editingPath ? editingPath : u.path;
     const draft = drag?.kind === 'draw' ? drag : undefined;
     for (const u of enemyUnits) drawUnitRanges(ctx, view, u.pos, fieldLines);
@@ -571,7 +576,7 @@ function showSetup(): void {
     for (const u of plan.army.units) {
       if (fieldLines.route || u === editing || pickingArrival) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
     }
-    if (editing && editingPath && mode.kind === 'draw' && !mode.placing && !pickingArrival) {
+    if (editing && editingPath && mode.kind === 'draw' && !mode.placing && !pickingArrival && !segment?.point) {
       const index = activeVertex ?? -1;
       const to = editingPath[index + 1];
       if (to) {
@@ -590,12 +595,6 @@ function showSetup(): void {
     }
     if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333333');
     const pending = insertion && !pickingArrival && !drag ? insertion : undefined;
-    const buttonPosition = pending && insertButtonPosition(pending);
-    insertButton.hidden = !buttonPosition;
-    if (buttonPosition) {
-      insertButton.style.left = `${buttonPosition.x}px`;
-      insertButton.style.top = `${buttonPosition.y}px`;
-    }
     if (pending) {
       const point = view.toScreen(pending.point);
       ctx.save();
@@ -633,7 +632,8 @@ function showSetup(): void {
         const endpoint = index === editingPath.length - 1;
         if (endpoint && draft?.end) continue;
         const p = view.toScreen(point);
-        ctx.fillStyle = vertexSelected && index === activeVertex ? orderColor(editing.id) : '#fff';
+        const isSelected = segment?.point ? index === segment.hit.index : vertexSelected && index === activeVertex;
+        ctx.fillStyle = isSelected ? orderColor(editing.id) : '#fff';
         ctx.beginPath();
         ctx.arc(p.x, p.y, endpoint ? 4 : 6, 0, Math.PI * 2);
         ctx.fill();
@@ -697,7 +697,7 @@ function showSetup(): void {
       : placing
       ? '線の行き先をタップするか、ドラッグして指定します。'
       : editing
-        ? '線をタップして区間を選択。「＋」で頂点を追加。丸印はドラッグで移動できます。'
+        ? '線をタップすると区間を選択、ドラッグすると頂点を追加。丸印はドラッグで移動、ダブルクリック・ダブルタップで削除。'
         : '味方はドラッグで配置を移動。敵はタップで情報を確認できます。';
   }
 
@@ -754,28 +754,6 @@ function showSetup(): void {
     return nearest;
   }
 
-  function insertButtonPosition({ unit, index, point }: RouteHit): Vec | undefined {
-    const { width, height } = canvas.getBoundingClientRect();
-    const p = view.toScreen(point);
-    const start = view.toScreen(unit.path[index - 1] ?? unit.pos);
-    const end = view.toScreen(unit.path[index]);
-    const normal = Math.atan2(end.y - start.y, end.x - start.x) + Math.PI / 2;
-    const gap = fieldDistance(40);
-    const units = [...plan.army.units, ...enemyPreset().army.units];
-    // 線や部隊を押す指が「＋」に吸い寄せられないよう、盤面内の空いた側に置く。
-    for (const offset of [0, 4, 1, 5, -1, 3, 2, 6]) {
-      const angle = normal + offset * Math.PI / 4;
-      const x = p.x * width / view.size + 55 * Math.cos(angle);
-      const y = p.y * height / view.size + 55 * Math.sin(angle);
-      if (x < 20 || x > width - 20 || y < 20 || y > height - 20) continue;
-      const at = view.toField({ x: x * view.size / width, y: y * view.size / height });
-      if (units.some((candidate) => dist(at, candidate.pos) < gap)) continue;
-      if (plan.army.units.some((candidate) => (candidate === unit || fieldLines.route) && routeSegmentAt(candidate, at, gap))) continue;
-      return { x, y };
-    }
-    return undefined;
-  }
-
   function routeAt(p: Vec): RouteHit | undefined {
     if (!fieldLines.route) return undefined;
     let nearest: RouteHit | undefined;
@@ -790,8 +768,11 @@ function showSetup(): void {
     return nearest;
   }
 
-  function tappableRoute(p: Vec, unit: UnitSetup | undefined): RouteHit | undefined {
+  function routeForGesture(p: Vec, unit: UnitSetup | undefined, enemy: UnitSetup | undefined, editing: UnitSetup | undefined): RouteHit | undefined {
     if (unit && unitBodyContains(cfg, unit.pos, initialHeading(unit.pos, unit.path, 'player'), p)) return undefined;
+    if (enemy && unitBodyContains(cfg, enemy.pos, initialHeading(enemy.pos, enemy.path, 'enemy'), p)) return undefined;
+    const segment = editing && routeSegmentAt(editing, p, fieldDistance(12));
+    if (editing && segment) return { unit: editing, index: segment.index, point: segment.point };
     return routeAt(p);
   }
 
@@ -821,34 +802,6 @@ function showSetup(): void {
       }
     }
     return nearest;
-  }
-
-  function editRouteAt(p: Vec): void {
-    const editing = editingUnit();
-    if (!editing) return;
-    const unit = unitAt(p);
-    if (unit && unitBodyContains(cfg, unit.pos, initialHeading(unit.pos, unit.path, 'player'), p)) {
-      selectUnit(unit);
-      return;
-    }
-    const enemy = enemyAt(p);
-    if (enemy && unitBodyContains(cfg, enemy.pos, initialHeading(enemy.pos, enemy.path, 'enemy'), p)) {
-      selectEnemy(enemy);
-      return;
-    }
-    const segment = routeSegmentAt(editing, p, fieldDistance(12));
-    if (segment) {
-      selectSegment({ unit: editing, index: segment.index, point: segment.point });
-      return;
-    }
-    const route = routeAt(p);
-    if (route) {
-      selectSegment(route);
-      return;
-    }
-    if (unit) selectUnit(unit);
-    else if (enemy) selectEnemy(enemy);
-    else exitRouteEditor();
   }
 
   function pickArrival(p: Vec): void {
@@ -882,32 +835,38 @@ function showSetup(): void {
     if (!ev.isPrimary || ev.button !== 0) return;
     canvas.setPointerCapture(ev.pointerId);
     if (pickingArrival) {
+      lastVertexTap = undefined;
       arrivalPointerId = ev.pointerId;
       return;
     }
     const p = fieldPoint(ev);
     const editing = editingUnit();
-    if (editing) {
-      const placing = mode.kind === 'draw' && mode.placing;
-      const waypoint = placing ? undefined : waypointAt(editing, p);
-      if (waypoint === undefined) {
-        const anchor = editing.path.at(-1) ?? editing.pos;
-        drag = { kind: 'draw', from: p, anchor, moved: false };
-      } else {
-        const point = editing.path[waypoint];
-        drag = { kind: 'waypoint', index: waypoint, offset: sub(point, p), point };
-        activeVertex = waypoint;
-        vertexSelected = true;
-        insertion = undefined;
-      }
+    if (editing && mode.kind === 'draw' && mode.placing) {
+      lastVertexTap = undefined;
+      drag = { kind: 'draw', anchor: editing.path.at(-1) ?? editing.pos };
       draw();
       return;
     }
+    const waypoint = editing && waypointAt(editing, p);
+    if (editing && waypoint !== undefined) {
+      const point = editing.path[waypoint];
+      drag = { kind: 'waypoint', index: waypoint, from: p, point, moved: false };
+      activeVertex = waypoint;
+      vertexSelected = true;
+      insertion = undefined;
+      draw();
+      return;
+    }
+    lastVertexTap = undefined;
     const u = unitAt(p);
-    const enemy = u || ev.shiftKey ? undefined : enemyAt(p);
-    const onEnemy = enemy && unitBodyContains(cfg, enemy.pos, initialHeading(enemy.pos, enemy.path, 'enemy'), p);
-    const route = ev.shiftKey || onEnemy ? undefined : tappableRoute(p, u);
-    if (u) {
+    const enemy = !editing && (u || ev.shiftKey) ? undefined : enemyAt(p);
+    const route = !editing && ev.shiftKey ? undefined : routeForGesture(p, u, enemy, editing);
+    if (route) {
+      selectSegment(route);
+      drag = { kind: 'segment', hit: route, from: p };
+    } else if (editing) {
+      drag = { kind: 'board', from: p, moved: false };
+    } else if (u) {
       activeTab = 'orders';
       if (ev.shiftKey) {
         if (selected.has(u.id)) selected.delete(u.id);
@@ -916,10 +875,10 @@ function showSetup(): void {
         selected.clear();
         selected.add(u.id);
       }
-      drag = selected.has(u.id) ? { kind: 'move', last: p, route } : null;
+      drag = selected.has(u.id) ? { kind: 'move', last: p } : null;
     } else {
       if (!ev.shiftKey && !enemy) selected.clear();
-      drag = { kind: 'box', from: p, to: p, route, enemy };
+      drag = { kind: 'box', from: p, to: p, enemy };
     }
     renderPanel();
     draw();
@@ -928,22 +887,26 @@ function showSetup(): void {
     if (!ev.isPrimary || !drag) return;
     const p = fieldPoint(ev);
     if (drag.kind === 'move') {
-      if (drag.route && dist(drag.last, p) <= fieldDistance(8)) return;
-      drag.route = undefined;
       tryMoveSelected({ x: p.x - drag.last.x, y: p.y - drag.last.y });
       drag.last = p;
     } else if (drag.kind === 'box') {
       drag.to = p;
       if (dist(drag.from, p) > fieldDistance(8)) {
         if (drag.enemy) selected.clear();
-        drag.route = undefined;
         drag.enemy = undefined;
       }
     } else if (drag.kind === 'waypoint') {
-      drag.point = clampField(add(p, drag.offset));
+      const editing = editingUnit();
+      drag.moved ||= dist(drag.from, p) > fieldDistance(5);
+      if (editing && drag.moved) drag.point = clampField(add(editing.path[drag.index], sub(p, drag.from)));
+    } else if (drag.kind === 'segment') {
+      if (insertion && (drag.point || dist(drag.from, p) > fieldDistance(5))) {
+        drag.point = clampField(add(drag.hit.point, sub(p, drag.from)));
+      }
+    } else if (drag.kind === 'board') {
+      drag.moved ||= dist(drag.from, p) > fieldDistance(5);
     } else {
-      drag.moved ||= dist(drag.from, p) > fieldDistance(8);
-      drag.end = drag.moved ? routeDestination(drag.anchor, p) : undefined;
+      drag.end = routeDestination(drag.anchor, p);
     }
     draw();
   });
@@ -958,11 +921,7 @@ function showSetup(): void {
       return;
     }
     if (!drag) return;
-    if (drag.kind === 'move' && drag.route && dist(drag.last, p) <= fieldDistance(8)) {
-      selectSegment(drag.route);
-    } else if (drag.kind === 'box' && drag.route && dist(drag.from, p) <= fieldDistance(8)) {
-      selectSegment(drag.route);
-    } else if (drag.kind === 'box' && drag.enemy && dist(drag.from, p) <= fieldDistance(8)) {
+    if (drag.kind === 'box' && drag.enemy && dist(drag.from, p) <= fieldDistance(8)) {
       selectEnemy(drag.enemy);
     } else if (drag.kind === 'box') {
       const x0 = Math.min(drag.from.x, drag.to.x), x1 = Math.max(drag.from.x, drag.to.x);
@@ -970,29 +929,41 @@ function showSetup(): void {
       for (const u of plan.army.units)
         if (u.pos.x >= x0 && u.pos.x <= x1 && u.pos.y >= y0 && u.pos.y <= y1) selected.add(u.id);
       if (selected.size) activeTab = 'orders';
-    } else if (drag.kind === 'draw' && mode.kind === 'draw') {
-      const moved = drag.moved || dist(drag.from, p) > fieldDistance(8);
-      if (mode.placing || moved) {
-        const end = routeDestination(drag.anchor, p);
-        const editing = editingUnit();
-        if (end && editing) {
-          updateRoute(editing, [...editing.path, end]);
-          insertion = undefined;
-          mode.placing = false;
-          activeVertex = undefined;
-          vertexSelected = false;
-        }
-      } else if (!moved) {
-        editRouteAt(p);
+    } else if (drag.kind === 'draw' && mode.kind === 'draw' && mode.placing) {
+      const end = routeDestination(drag.anchor, p);
+      const editing = editingUnit();
+      if (end && editing) {
+        updateRoute(editing, [...editing.path, end]);
+        mode.placing = false;
+      }
+    } else if (drag.kind === 'board' && !drag.moved && dist(drag.from, p) <= fieldDistance(5)) {
+      const unit = unitAt(p);
+      const enemy = enemyAt(p);
+      if (unit) selectUnit(unit);
+      else if (enemy) selectEnemy(enemy);
+      else exitRouteEditor();
+    } else if (drag.kind === 'segment') {
+      if (insertion && (drag.point || dist(drag.from, p) > fieldDistance(5))) {
+        const point = clampField(add(drag.hit.point, sub(p, drag.from)));
+        insertVertex({ ...drag.hit, point });
       }
     } else if (drag.kind === 'waypoint') {
       const editing = editingUnit();
       if (editing) {
-        const point = clampField(add(p, drag.offset));
-        if (dist(point, editing.path[drag.index]) > EPS) {
+        const index = drag.index;
+        if (drag.moved || dist(drag.from, p) > fieldDistance(5)) {
+          lastVertexTap = undefined;
           const path = [...editing.path];
-          path[drag.index] = { ...path[drag.index], ...point };
-          updateRoute(editing, path);
+          const point = clampField(add(path[index], sub(p, drag.from)));
+          if (dist(point, path[index]) > EPS) {
+            path[index] = { ...path[index], ...point };
+            updateRoute(editing, path);
+          }
+        } else if (lastVertexTap?.unit === editing && lastVertexTap.index === index
+          && lastVertexTap.pointerType === ev.pointerType && ev.timeStamp - lastVertexTap.time <= 500) {
+          deleteRoute(editing, index);
+        } else {
+          lastVertexTap = { unit: editing, index, time: ev.timeStamp, pointerType: ev.pointerType };
         }
       }
     }
@@ -1006,6 +977,7 @@ function showSetup(): void {
   canvas.addEventListener('pointercancel', (ev) => {
     if (arrivalPointerId === ev.pointerId) arrivalPointerId = undefined;
     if (!ev.isPrimary || !drag) return;
+    lastVertexTap = undefined;
     drag = null;
     commit();
   });
