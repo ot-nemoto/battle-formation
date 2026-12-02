@@ -509,6 +509,41 @@ describe('進軍のタイミング', () => {
     ]);
   });
 
+  it('フレームより短い到着後の待機と、それに続く開戦時刻待ちを別々に記録する', () => {
+    const result = runBattle({
+      player: soloArmy([{
+        id: 'march', type: 'spear', pos: { x: 2, y: 2 },
+        path: [{ x: 2, y: 2, wait: 0.01, next: { kind: 'time', seconds: 0.2 } }, { x: 2, y: 5 }],
+      }]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 } }]),
+    }, makeConfig({ speed: 1, timeLimit: 0.3 }));
+    expect(result.marchEvents.filter((event) => event.kind === 'wait')).toEqual([
+      { time: 0, unit: 'P:march', kind: 'wait', waypointIndex: 1, position: { x: 2, y: 2 },
+        fixed: true, wait: { kind: 'waypoint', remaining: 0.01 } },
+      { time: 0.05, unit: 'P:march', kind: 'wait', waypointIndex: 1, position: { x: 2, y: 2 },
+        fixed: false, wait: { kind: 'waypoint', remaining: 0.2 - 0.05 } },
+    ]);
+  });
+
+  it('後退後の待機は直前の頂点ではなく実際の座標で記録する', () => {
+    const cfg = makeConfig({ speed: 1, sightRadius: 1.5, deployDepth: 6, timeLimit: 2 });
+    const result = runBattle({
+      player: soloArmy([{
+        id: 'march', type: 'spear', pos: { x: 3, y: 2 }, reaction: 'retreat',
+        path: [{ x: 3, y: 2.2, next: { kind: 'time', seconds: 3 } }, { x: 3, y: 6 }],
+      }]),
+      enemy: soloArmy([{
+        id: 'enemy', type: 'spear', pos: { x: 3, y: 4.5 }, reaction: 'hold', path: [{ x: 3, y: 2 }],
+      }]),
+    }, cfg);
+    const waits = result.marchEvents.filter((event) => event.kind === 'wait').filter((event) => event.unit === 'P:march');
+    expect(waits[0]?.position.y).toBeCloseTo(2.2);
+    const retreatWait = waits.find((event) => event.position.y < 2.2 - 1e-6);
+    expect(retreatWait).toBeDefined();
+    const frame = result.frames[Math.round(retreatWait!.time / cfg.dt)];
+    expect(frame.units[0].y).toBeCloseTo(retreatWait!.position.y);
+  });
+
   it('索敵による経路の中断と同じ区間への再出発を記録する', () => {
     const cfg = makeConfig({ speed: 1, sightRadius: 1.5, deployDepth: 6, timeLimit: 0.8 });
     const result = runBattle({

@@ -1217,7 +1217,7 @@ function showBattle(): void {
     ...setup.enemy.units.map((unit, index) => [`E:${unit.id}`, `敵 ${unitLabel(unit, index)}`] as const),
   ]);
   const battlePlaces = new Map<string, Map<string, string>>();
-  const battlePaths = new Map<string, MarchWaypoint[]>();
+  const battleUnits = new Map<string, UnitSetup>();
   for (const [prefix, army] of [['P:', setup.player], ['E:', setup.enemy]] as const) {
     for (const unit of army.units) {
       const names = new Map<string, string>();
@@ -1225,7 +1225,7 @@ function showBattle(): void {
         if (point.id) names.set(point.id, waypointLabel(point, index));
       });
       battlePlaces.set(prefix + unit.id, names);
-      battlePaths.set(prefix + unit.id, unit.path);
+      battleUnits.set(prefix + unit.id, unit);
     }
   }
   let result = runBattle(setup, cfg);
@@ -1315,9 +1315,16 @@ function showBattle(): void {
       return `${event.source === 'ripple' ? '狼煙で検知' : '索敵で発見'}（${target}）・経路を中断して「${REACTION_LABEL[event.reaction]}」`;
     }
     const index = event.kind === 'wait' ? event.waypointIndex - 1 : event.waypointIndex;
-    const point = battlePaths.get(event.unit)?.[index];
+    const unit = battleUnits.get(event.unit);
+    const point = unit?.path[index];
     const place = point ? waypointLabel(point, index) : '初期位置';
-    if (event.kind === 'wait') return `「${place}」で待機開始・${waitLabel(event.wait)}`;
+    if (event.kind === 'wait') {
+      const plannedPosition = point ?? unit?.pos;
+      const location = plannedPosition && dist(event.position, plannedPosition) <= EPS ? `「${place}」` : '現在地';
+      const reason = event.fixed && event.wait.kind === 'waypoint'
+        ? `到着後の待機・残り ${event.wait.remaining.toFixed(2)} 秒` : waitLabel(event.wait);
+      return `${location}で待機開始・${reason}`;
+    }
     return event.kind === 'arrive' ? `「${place}」に到着` : `「${place}」へ出発`;
   }
 

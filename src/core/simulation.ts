@@ -41,7 +41,7 @@ export type BattleEvent =
 
 export type MarchEvent = { time: number; unit: string } & (
   | { kind: 'arrive' | 'depart'; waypointIndex: number }
-  | { kind: 'wait'; waypointIndex: number; wait: MarchWait }
+  | { kind: 'wait'; waypointIndex: number; position: Vec; wait: MarchWait; fixed: boolean }
   | { kind: 'interrupt'; target: string; reaction: Reaction; source?: 'ripple' }
 );
 
@@ -110,7 +110,7 @@ export class Simulation {
   private readonly waypointArrivals = new Map<string, Map<string, number>>();
   private readonly arrivalTargets = new Map<string, Set<string>>();
   private readonly marchingTo = new Map<UnitState, number>();
-  private readonly loggedWait = new Map<UnitState, { waypointIndex: number; wait: MarchWait }>();
+  private readonly loggedWait = new Map<UnitState, { waypointIndex: number; kind: MarchWait['kind'] | 'fixed' }>();
   private ripples: RippleSignal[] = [];
   private readonly stepMovement = new Map<UnitState, MovementSegment[]>();
   private readonly goals: Record<Side, Vec>;
@@ -383,7 +383,7 @@ export class Simulation {
       return gap > EPS ? scale(delta, Math.min(step, gap) / distance) : null;
     }
 
-    const point = this.nextPathPoint(u, time);
+    const point = this.nextPathPoint(u, time, time, true);
     return point ? sub(stepToward(u.pos, point, step), u.pos) : null;
   }
 
@@ -412,8 +412,8 @@ export class Simulation {
       : { kind: 'arrival', allyId, waypointId: condition.waypointId, fallbackRemaining };
   }
 
-  private nextPathPoint(u: UnitState, time: number, conditionsAt = time): Vec | undefined {
-    if (this.marchWait(u, conditionsAt)) return undefined;
+  private nextPathPoint(u: UnitState, time: number, conditionsAt = time, logWait = false): Vec | undefined {
+    if (this.isMarchWaiting(u, time, conditionsAt, logWait)) return undefined;
     while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) {
       const waypointIndex = u.pathIdx++;
       const point = u.path[waypointIndex];
@@ -426,9 +426,15 @@ export class Simulation {
       }
       const wait = point.wait ?? 0;
       u.resumeAt = wait > EPS ? time + wait : 0;
-      if (this.marchWait(u, conditionsAt)) return undefined;
+      if (this.isMarchWaiting(u, time, conditionsAt, logWait)) return undefined;
     }
     return u.path[u.pathIdx];
+  }
+
+  private isMarchWaiting(unit: UnitState, time: number, conditionsAt: number, logWait: boolean): boolean {
+    const wait = this.marchWait(unit, conditionsAt);
+    if (wait && logWait) this.recordMarchWait(unit, wait, time, conditionsAt);
+    return Boolean(wait);
   }
 
   /**
@@ -472,7 +478,7 @@ export class Simulation {
         }
         const waypoint = unit.pathIdx;
         // 到着時刻を記録し、次の区間へ進めるかはステップ開始時の条件で判定する。
-        if (!unit.target) this.nextPathPoint(unit, endTime, this.time);
+        if (!unit.target) this.nextPathPoint(unit, endTime, this.time, true);
         const reachedWaypoint = unit.pathIdx !== waypoint;
         if (reachedWaypoint) blocked.delete(unit);
         if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
@@ -494,7 +500,7 @@ export class Simulation {
     // 前の部隊が経由点を越えた後も直進できない場合にだけ回り込む。
     for (const move of blocked.values()) {
       this.detourAroundAlly(move);
-      if (!move.unit.target) this.nextPathPoint(move.unit, endTime, this.time);
+      if (!move.unit.target) this.nextPathPoint(move.unit, endTime, this.time, true);
       if (this.atGoal(move.unit)) arrived.add(move.unit);
     }
     return arrived;
@@ -714,7 +720,7 @@ export class Simulation {
       units: units.map((u) => {
         const engaged = this.engagedEnemies(u).length > 0;
         const marchWait = !engaged && (!u.target || u.reaction === 'hold') ? this.marchWait(u, time) : undefined;
-        this.recordMarchWait(u, marchWait, time);
+        this.recordMarchWait(u, u.target ? undefined : marchWait, time);
         return {
           id: u.id,
           side: u.side,
@@ -731,17 +737,25 @@ export class Simulation {
     });
   }
 
-  private recordMarchWait(unit: UnitState, wait: MarchWait | undefined, time: number): void {
+  private recordMarchWait(unit: UnitState, wait: MarchWait | undefined, time: number, conditionsAt = time): void {
     if (!wait) {
       this.loggedWait.delete(unit);
       return;
     }
     const waypointIndex = unit.pathIdx;
+    const fixed = wait.kind === 'waypoint' && conditionsAt + EPS < unit.resumeAt;
+    const kind = fixed ? 'fixed' : wait.kind;
     const previous = this.loggedWait.get(unit);
-    if (previous?.waypointIndex === waypointIndex && previous.wait.kind === wait.kind) return;
-    this.loggedWait.set(unit, { waypointIndex, wait });
+    if (previous?.waypointIndex === waypointIndex && previous.kind === kind) return;
+    this.loggedWait.set(unit, { waypointIndex, kind });
     this.marchingTo.delete(unit);
-    this.marchEvents.push({ time, kind: 'wait', unit: unit.id, waypointIndex, wait });
+    const elapsed = time - conditionsAt;
+    if ('remaining' in wait) {
+      wait = { ...wait, remaining: Math.max(0, wait.remaining - elapsed) };
+    } else if (wait.fallbackRemaining !== undefined) {
+      wait = { ...wait, fallbackRemaining: Math.max(0, wait.fallbackRemaining - elapsed) };
+    }
+    this.marchEvents.push({ time, kind: 'wait', unit: unit.id, waypointIndex, position: { ...unit.pos }, wait, fixed });
   }
 
   private finish(winner: Winner, reason: EndReason): void {
