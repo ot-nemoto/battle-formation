@@ -82,6 +82,7 @@ function showSetup(): void {
   let deletedRoute: { unit: UnitSetup; path: MarchWaypoint[]; start?: MarchStart } | undefined;
   let activeVertex: number | undefined;
   let pickingArrival = false;
+  let arrivalPointerId: number | undefined;
   let arrivalOptions: { unit: UnitSetup; index: number }[] = [];
   const setupListeners = new AbortController();
   let errors: string[] = [];
@@ -187,6 +188,7 @@ function showSetup(): void {
     mode = { kind: 'select' };
     activeVertex = undefined;
     pickingArrival = false;
+    arrivalPointerId = undefined;
     arrivalOptions = [];
   }
 
@@ -333,6 +335,7 @@ function showSetup(): void {
     if (!unit || !action) return;
     if (action === 'pick' || action === 'cancel-pick') {
       pickingArrival = action === 'pick';
+      arrivalPointerId = undefined;
       arrivalOptions = [];
       renderRouteControls();
       draw();
@@ -705,7 +708,10 @@ function showSetup(): void {
   canvas.addEventListener('pointerdown', (ev) => {
     if (!ev.isPrimary || ev.button !== 0) return;
     canvas.setPointerCapture(ev.pointerId);
-    if (pickingArrival) return;
+    if (pickingArrival) {
+      arrivalPointerId = ev.pointerId;
+      return;
+    }
     const p = fieldPoint(ev);
     const editing = editingUnit();
     if (editing) {
@@ -770,7 +776,10 @@ function showSetup(): void {
     if (!ev.isPrimary) return;
     const p = fieldPoint(ev);
     if (pickingArrival) {
-      pickArrival(p);
+      if (ev.button === 0 && arrivalPointerId === ev.pointerId) {
+        arrivalPointerId = undefined;
+        pickArrival(p);
+      }
       return;
     }
     if (!drag) return;
@@ -818,9 +827,13 @@ function showSetup(): void {
     commit();
   });
   canvas.addEventListener('pointercancel', (ev) => {
+    if (arrivalPointerId === ev.pointerId) arrivalPointerId = undefined;
     if (!ev.isPrimary || !drag) return;
     drag = null;
     commit();
+  });
+  canvas.addEventListener('lostpointercapture', (ev) => {
+    if (arrivalPointerId === ev.pointerId) arrivalPointerId = undefined;
   });
 
   function unitGrid(units: UnitSetup[], side: Side, isSelected: (unit: UnitSetup) => boolean): string {

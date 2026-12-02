@@ -370,11 +370,20 @@ describe('進軍のタイミング', () => {
     };
     const cfg = makeConfig({ speed: 1, timeLimit: 5 });
     expect(runBattle(setup, cfg).frames.at(-1)?.units[1].y).toBeCloseTo(4);
-    for (const condition of [{ wait: 5 }, { id: 'A' }, { next: { kind: 'time', seconds: 10 } } ] as const) {
+    for (const condition of [{ wait: 5 }, { next: { kind: 'time', seconds: 10 } }] as const) {
       // 条件付きの点が飛ばされる並びの途中にある場合も待つ。
       setup.player.units[1].path[1] = { x: 2, y: 3.2, ...condition };
       expect(runBattle(setup, cfg).frames.at(-1)?.units[1].y).toBeLessThan(3);
     }
+    setup.player.units[1].path[1] = { x: 2, y: 3.2, id: 'A' };
+    const [support] = soloArmy([{
+      id: 'support', type: 'spear', pos: { x: 7, y: 2 }, reaction: 'hold', path: [{ x: 7, y: 4 }],
+      marchStart: { kind: 'arrival', allyId: 'march', waypointId: 'A' },
+    }]).units;
+    setup.player.units.push(support);
+    expect(runBattle(setup, cfg).frames.at(-1)?.units[1].y).toBeLessThan(3);
+    delete support.marchStart;
+    expect(runBattle(setup, cfg).frames.at(-1)?.units[1].y).toBeCloseTo(4);
   });
 
   it('味方の到着を合図に出発し、自隊の頂点で待機してから次へ進む', () => {

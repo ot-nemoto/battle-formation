@@ -101,6 +101,7 @@ export class Simulation {
   private contactStart = new Map<string, number>();
   private readonly contacted = new Set<string>();
   private readonly waypointArrivals = new Map<string, Map<string, number>>();
+  private readonly arrivalTargets = new Map<string, Set<string>>();
   private ripples: RippleSignal[] = [];
   private readonly stepMovement = new Map<UnitState, MovementSegment[]>();
   private readonly goals: Record<Side, Vec>;
@@ -113,6 +114,16 @@ export class Simulation {
     };
     this.addArmy(setup.player, 'player');
     this.addArmy(setup.enemy, 'enemy');
+    for (const unit of this.units) {
+      if (!unit.path.length) continue;
+      for (const condition of [unit.marchStart, ...unit.path.slice(0, -1).map((point) => point.next)]) {
+        if (condition?.kind !== 'arrival') continue;
+        const ally = qualify(unit.side, condition.allyId);
+        let targets = this.arrivalTargets.get(ally);
+        if (!targets) this.arrivalTargets.set(ally, targets = new Set());
+        targets.add(condition.waypointId);
+      }
+    }
     this.recordFrame();
   }
 
@@ -518,10 +529,11 @@ export class Simulation {
 
     if (!unit.target && dist(destination, blocker.pos) < clearance - EPS) {
       // 味方に重なる途中の点は飛ばす。終点がふさがれた場合は空くまで待つ。
+      const arrivalTargets = this.arrivalTargets.get(unit.id);
       let next = unit.pathIdx;
       while (next < unit.path.length && dist(unit.path[next], blocker.pos) < clearance - EPS) {
         const point = unit.path[next];
-        if (point.id || point.next || (point.wait ?? 0) > EPS) return;
+        if ((point.id && arrivalTargets?.has(point.id)) || point.next || (point.wait ?? 0) > EPS) return;
         next++;
       }
       if (next === unit.path.length) return;
