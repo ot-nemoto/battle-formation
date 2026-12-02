@@ -52,10 +52,7 @@ button.insert-waypoint {
   color: #fff;
   box-shadow: 0 1px 4px #1a355055;
   font-size: 21px;
-  transform: translate(-50%, calc(-100% - 24px));
-}
-button.insert-waypoint.below {
-  transform: translate(-50%, 24px);
+  transform: translate(-50%, -50%);
 }
 button.insert-waypoint[hidden] {
   display: none;

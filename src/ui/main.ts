@@ -244,6 +244,14 @@ function showSetup(): void {
         ${arrivalOptions.length ? '重なった地点から合図を選択' : '合図にする味方の丸印を盤面で選択'}
         ${arrivalOptions.map(({ unit: ally, index }, choice) => `<button type="button" data-arrival-choice="${choice}">
           ${unitLabel(ally, plan.army.units.indexOf(ally))}・${esc(waypointLabel(ally.path[index], index))}</button>`).join('')}
+        <label for="arrival-target-picker">地点一覧</label>
+        <select id="arrival-target-picker">
+          <option value="" selected disabled>味方の地点を選ぶ</option>
+          ${plan.army.units.map((ally, unitIndex) => ally === unit || !ally.path.length ? '' : `
+            <optgroup label="${unitLabel(ally, unitIndex)}">
+              ${ally.path.map((point, index) => `<option value="${unitIndex}:${index}">${esc(waypointLabel(point, index))}</option>`).join('')}
+            </optgroup>`).join('')}
+        </select>
         <button type="button" data-route-action="cancel-pick">取り消す</button>
       </div>`;
     }
@@ -398,6 +406,7 @@ function showSetup(): void {
       arrivalOptions = [];
       renderRouteControls();
       draw();
+      routeControls.querySelector<HTMLElement>(pickingArrival ? '#arrival-target-picker' : '#march-trigger')?.focus({ preventScroll: true });
       return;
     }
     if (action === 'edit' || action === 'add') {
@@ -454,6 +463,13 @@ function showSetup(): void {
   });
   routeControls.addEventListener('change', (ev) => {
     const control = ev.target;
+    if (control instanceof HTMLSelectElement && control.id === 'arrival-target-picker' && pickingArrival && control.value) {
+      const [unitIndex, index] = control.value.split(':').map(Number);
+      const ally = plan.army.units[unitIndex];
+      if (ally?.path[index]) chooseArrival({ unit: ally, index });
+      routeControls.querySelector<HTMLSelectElement>('#march-trigger')?.focus({ preventScroll: true });
+      return;
+    }
     if (control instanceof HTMLSelectElement && control.id === 'route-segment-picker') {
       const unit = routeUnit();
       if (!unit || control.value === '') return;
@@ -494,7 +510,7 @@ function showSetup(): void {
       setCondition(unit, { ...condition, fallback: control.value ? 10 : undefined });
     } else return;
     commit();
-    routeControls.querySelector<HTMLSelectElement>(`#${control.id}`)?.focus({ preventScroll: true });
+    routeControls.querySelector<HTMLSelectElement>(pickingArrival ? '#arrival-target-picker' : `#${control.id}`)?.focus({ preventScroll: true });
   });
 
   const commit = () => {
@@ -517,6 +533,7 @@ function showSetup(): void {
   document.addEventListener('pointerdown', (ev) => {
     if (ev.target instanceof Node && !routeEditor.contains(ev.target)) closeRouteEditor();
   }, { signal: setupListeners.signal });
+  window.addEventListener('resize', draw, { signal: setupListeners.signal });
 
   function draw(): void {
     drawField(ctx, view, ['player', 'enemy']);
@@ -555,19 +572,21 @@ function showSetup(): void {
       }
     }
     if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333333');
-    const insertionPoint = insertion && !pickingArrival && !drag ? view.toScreen(insertion.point) : undefined;
-    insertButton.hidden = !insertionPoint;
-    if (insertionPoint) {
-      insertButton.style.left = `clamp(20px, ${insertionPoint.x / view.size * 100}%, calc(100% - 20px))`;
-      insertButton.style.top = `${insertionPoint.y / view.size * 100}%`;
-      const offsetTop = insertionPoint.y / view.size * canvas.getBoundingClientRect().height;
-      insertButton.classList.toggle('below', offsetTop < 66);
+    const pending = insertion && !pickingArrival && !drag ? insertion : undefined;
+    const buttonPosition = pending && insertButtonPosition(pending);
+    insertButton.hidden = !buttonPosition;
+    if (buttonPosition) {
+      insertButton.style.left = `${buttonPosition.x}px`;
+      insertButton.style.top = `${buttonPosition.y}px`;
+    }
+    if (pending) {
+      const point = view.toScreen(pending.point);
       ctx.save();
       ctx.strokeStyle = '#184e9c';
       ctx.fillStyle = '#fff';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(insertionPoint.x, insertionPoint.y, 4, 0, Math.PI * 2);
+      ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
@@ -712,6 +731,28 @@ function showSetup(): void {
       from = end;
     }
     return nearest;
+  }
+
+  function insertButtonPosition({ unit, index, point }: RouteHit): Vec | undefined {
+    const { width, height } = canvas.getBoundingClientRect();
+    const p = view.toScreen(point);
+    const start = view.toScreen(unit.path[index - 1] ?? unit.pos);
+    const end = view.toScreen(unit.path[index]);
+    const normal = Math.atan2(end.y - start.y, end.x - start.x) + Math.PI / 2;
+    const gap = fieldDistance(40);
+    const units = [...plan.army.units, ...enemyPreset().army.units];
+    // 線や部隊を押す指が「＋」に吸い寄せられないよう、盤面内の空いた側に置く。
+    for (const offset of [0, 4, 1, 5, -1, 3, 2, 6]) {
+      const angle = normal + offset * Math.PI / 4;
+      const x = p.x * width / view.size + 55 * Math.cos(angle);
+      const y = p.y * height / view.size + 55 * Math.sin(angle);
+      if (x < 20 || x > width - 20 || y < 20 || y > height - 20) continue;
+      const at = view.toField({ x: x * view.size / width, y: y * view.size / height });
+      if (units.some((candidate) => dist(at, candidate.pos) < gap)) continue;
+      if (plan.army.units.some((candidate) => (candidate === unit || fieldLines.route) && routeSegmentAt(candidate, at, gap))) continue;
+      return { x, y };
+    }
+    return undefined;
   }
 
   function routeAt(p: Vec): RouteHit | undefined {
