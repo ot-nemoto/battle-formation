@@ -39,6 +39,12 @@ export type BattleEvent =
   | { time: number; kind: 'reactEnd'; unit: string; target: string; why: 'destroyed' | 'lost' }
   | { time: number; kind: 'goal'; unit: string };
 
+export type MarchEvent = { time: number; unit: string } & (
+  | { kind: 'arrive' | 'depart'; waypointIndex: number }
+  | { kind: 'wait'; waypointIndex: number; wait: MarchWait }
+  | { kind: 'interrupt'; target: string; reaction: Reaction; source?: 'ripple' }
+);
+
 interface UnitState {
   id: string;
   side: Side;
@@ -93,6 +99,7 @@ export class Simulation {
   readonly cfg: GameConfig;
   readonly units: UnitState[] = [];
   readonly events: BattleEvent[] = [];
+  readonly marchEvents: MarchEvent[] = [];
   readonly frames: Frame[] = [];
   steps = 0;
   finished = false;
@@ -102,6 +109,8 @@ export class Simulation {
   private readonly contacted = new Set<string>();
   private readonly waypointArrivals = new Map<string, Map<string, number>>();
   private readonly arrivalTargets = new Map<string, Set<string>>();
+  private readonly marchingTo = new Map<UnitState, number>();
+  private readonly loggedWait = new Map<UnitState, { waypointIndex: number; wait: MarchWait }>();
   private ripples: RippleSignal[] = [];
   private readonly stepMovement = new Map<UnitState, MovementSegment[]>();
   private readonly goals: Record<Side, Vec>;
@@ -249,6 +258,11 @@ export class Simulation {
     for (const u of this.alive()) {
       if (arrived.has(u) || this.atGoal(u)) {
         reached[u.side] = true;
+        // 本陣判定が先に成立しても、その移動で踏んだ頂点は履歴に残す。
+        const waypoint = u.path[u.pathIdx];
+        if (arrived.has(u) && !u.target && waypoint && dist(u.pos, waypoint) <= EPS && !this.marchWait(u, t)) {
+          this.marchEvents.push({ time: this.time, kind: 'arrive', unit: u.id, waypointIndex: u.pathIdx });
+        }
         this.events.push({ time: this.time, kind: 'goal', unit: u.id });
       }
     }
@@ -348,6 +362,13 @@ export class Simulation {
         time: t, kind: 'reactStart', unit: u.id, target: target.id, reaction: u.reaction,
         ...(fromRipple && { source: 'ripple' }),
       });
+      if (!previous && u.pathIdx < u.path.length) {
+        this.marchingTo.delete(u);
+        this.marchEvents.push({
+          time: t, kind: 'interrupt', unit: u.id, target: target.id, reaction: u.reaction,
+          ...(fromRipple && { source: 'ripple' }),
+        });
+      }
     }
   }
 
@@ -394,7 +415,9 @@ export class Simulation {
   private nextPathPoint(u: UnitState, time: number, conditionsAt = time): Vec | undefined {
     if (this.marchWait(u, conditionsAt)) return undefined;
     while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) {
-      const point = u.path[u.pathIdx++];
+      const waypointIndex = u.pathIdx++;
+      const point = u.path[waypointIndex];
+      this.marchEvents.push({ time, kind: 'arrive', unit: u.id, waypointIndex });
       if (point.id) {
         let reached = this.waypointArrivals.get(u.id);
         if (!reached) this.waypointArrivals.set(u.id, reached = new Map());
@@ -598,6 +621,11 @@ export class Simulation {
   private moveUnit(unit: UnitState, delta: Vec): void {
     const distance = len(delta);
     if (distance > EPS) {
+      if (!unit.target && unit.pathIdx < unit.path.length && this.marchingTo.get(unit) !== unit.pathIdx) {
+        this.marchingTo.set(unit, unit.pathIdx);
+        // 最初に移動が見える観戦フレームに合わせる。
+        this.marchEvents.push({ time: this.time + this.cfg.dt, kind: 'depart', unit: unit.id, waypointIndex: unit.pathIdx });
+      }
       if (this.ripples.length > 0) {
         const segment = { start: unit.pos, delta, distance };
         const path = this.stepMovement.get(unit);
@@ -686,6 +714,7 @@ export class Simulation {
       units: units.map((u) => {
         const engaged = this.engagedEnemies(u).length > 0;
         const marchWait = !engaged && (!u.target || u.reaction === 'hold') ? this.marchWait(u, time) : undefined;
+        this.recordMarchWait(u, marchWait, time);
         return {
           id: u.id,
           side: u.side,
@@ -702,6 +731,19 @@ export class Simulation {
     });
   }
 
+  private recordMarchWait(unit: UnitState, wait: MarchWait | undefined, time: number): void {
+    if (!wait) {
+      this.loggedWait.delete(unit);
+      return;
+    }
+    const waypointIndex = unit.pathIdx;
+    const previous = this.loggedWait.get(unit);
+    if (previous?.waypointIndex === waypointIndex && previous.wait.kind === wait.kind) return;
+    this.loggedWait.set(unit, { waypointIndex, wait });
+    this.marchingTo.delete(unit);
+    this.marchEvents.push({ time, kind: 'wait', unit: unit.id, waypointIndex, wait });
+  }
+
   private finish(winner: Winner, reason: EndReason): void {
     this.finished = true;
     const remaining = this.remaining();
@@ -715,9 +757,9 @@ export class Simulation {
   }
 
   /** 終了するまで進める */
-  run(): BattleResult & { events: BattleEvent[] } {
+  run(): BattleResult & { events: BattleEvent[]; marchEvents: MarchEvent[] } {
     while (!this.finished) this.step();
-    return { ...this.result!, frames: this.frames, events: this.events };
+    return { ...this.result!, frames: this.frames, events: this.events, marchEvents: this.marchEvents };
   }
 }
 

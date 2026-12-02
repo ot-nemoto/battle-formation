@@ -489,6 +489,45 @@ describe('進軍のタイミング', () => {
     expect(at(2).y).toBeCloseTo(3);
     expect(at(2.5).y).toBeCloseTo(3);
     expect(at(2.55).y).toBeCloseTo(3.05);
+    expect(result.marchEvents.map((event) => [event.kind, Math.round(event.time * 100), 'waypointIndex' in event && event.waypointIndex]))
+      .toEqual([['wait', 0, 0], ['depart', 105, 0], ['arrive', 200, 0], ['wait', 200, 1], ['depart', 255, 1]]);
+  });
+
+  it('同じ観戦フレームで複数の頂点を通っても行動履歴を順に残す', () => {
+    const result = runBattle({
+      player: soloArmy([{
+        id: 'march', type: 'spear', pos: { x: 2, y: 2 },
+        path: [{ x: 2, y: 2.01 }, { x: 2, y: 2.02 }],
+      }]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 } }]),
+    }, makeConfig({ speed: 1, timeLimit: 0.05 }));
+    expect(result.marchEvents).toEqual([
+      { time: 0.05, unit: 'P:march', kind: 'depart', waypointIndex: 0 },
+      { time: 0.05, unit: 'P:march', kind: 'arrive', waypointIndex: 0 },
+      { time: 0.05, unit: 'P:march', kind: 'depart', waypointIndex: 1 },
+      { time: 0.05, unit: 'P:march', kind: 'arrive', waypointIndex: 1 },
+    ]);
+  });
+
+  it('索敵による経路の中断と同じ区間への再出発を記録する', () => {
+    const cfg = makeConfig({ speed: 1, sightRadius: 1.5, deployDepth: 6, timeLimit: 0.8 });
+    const result = runBattle({
+      player: soloArmy([{
+        id: 'march', type: 'spear', pos: { x: 3, y: 3 },
+        path: [{ x: 3, y: 5 }], reaction: 'retreat',
+      }]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 3, y: 4.2 }, reaction: 'hold' }]),
+    }, cfg);
+    expect(result.marchEvents[0]).toEqual({
+      time: 0, unit: 'P:march', kind: 'interrupt', reaction: 'retreat', target: 'E:enemy',
+    });
+    const departures = result.marchEvents.filter((event) => event.kind === 'depart');
+    expect(departures.length).toBeGreaterThan(1);
+    for (const event of departures) {
+      expect(event).toMatchObject({ unit: 'P:march', waypointIndex: 0 });
+      const step = Math.round(event.time / cfg.dt);
+      expect(result.frames[step].units[0].y).toBeGreaterThan(result.frames[step - 1].units[0].y);
+    }
   });
 
   it('指定した味方の最初の接敵で出発し、合図が来なければ待つ', () => {
