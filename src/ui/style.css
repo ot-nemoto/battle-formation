@@ -35,6 +35,31 @@ canvas {
   display: block;
   max-width: 100%;
 }
+.route-field {
+  position: relative;
+}
+button.insert-waypoint {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #184e9c;
+  color: #fff;
+  box-shadow: 0 1px 4px #1a355055;
+  font-size: 21px;
+  transform: translate(-50%, calc(-100% - 24px));
+}
+button.insert-waypoint.below {
+  transform: translate(-50%, 24px);
+}
+button.insert-waypoint[hidden] {
+  display: none;
+}
 .route-controls {
   display: flex;
   align-items: center;
