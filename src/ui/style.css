@@ -100,6 +100,16 @@ canvas {
   padding-left: 20px;
   font-size: 13px;
 }
+.history-filters {
+  display: flex;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.history-filters label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
 .history-events {
   max-height: 16rem;
   overflow-y: auto;
@@ -125,9 +135,13 @@ canvas {
 .history-events button:hover {
   background: #e9f1fb;
 }
-.history-events button span:first-child {
+.history-time {
   color: #184e9c;
   font-variant-numeric: tabular-nums;
+}
+.history-detail {
+  display: block;
+  margin-top: 2px;
 }
 .route-actions button {
   min-height: 36px;
