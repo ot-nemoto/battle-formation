@@ -51,6 +51,7 @@ function bindFieldLineControls(redraw: () => void): void {
 }
 
 const REACTION_LABEL: Record<Reaction, string> = { advance: '進む', hold: '止まる', retreat: '引く' };
+const INSPECTED_ENEMY_ROUTE_COLOR = '#942b53';
 const unitLabel = (unit: UnitSetup, index: number) => `${index + 1} ${TYPE_NAME[unit.type]}`;
 const waypointLabel = (point: MarchWaypoint, index: number) => point.name?.trim() || `頂点 ${index + 1}`;
 
@@ -327,14 +328,24 @@ function showSetup(): void {
     updateRoute(unit, path);
   }
 
-  function describeCondition(condition: MarchStart): string {
+  function describeCondition(condition: MarchStart, units = plan.army.units): string {
     if (condition.kind === 'time') return `開戦から ${condition.seconds} 秒`;
-    const index = plan.army.units.findIndex((ally) => ally.id === condition.allyId);
-    const ally = plan.army.units[index];
+    const index = units.findIndex((ally) => ally.id === condition.allyId);
+    const ally = units[index];
     const name = ally ? unitLabel(ally, index) : '指定した味方';
     if (condition.kind === 'contact') return `${name}が接敵`;
     const at = ally?.path.findIndex((point) => point.id === condition.waypointId) ?? -1;
     return `${name}が${at < 0 ? '削除された地点' : `「${waypointLabel(ally.path[at], at)}」`}に到着`;
+  }
+
+  function marchDetails(units: UnitSetup[], condition?: MarchStart, wait = 0): string[] {
+    const parts = [];
+    if (condition && (condition.kind !== 'time' || condition.seconds > 0)) {
+      parts.push(describeCondition(condition, units));
+      if (condition.kind !== 'time' && condition.fallback !== undefined) parts.push(`合図なしなら開戦 ${condition.fallback} 秒後`);
+    }
+    if (wait > 0) parts.push(`到着後 ${wait} 秒待つ`);
+    return parts;
   }
 
   function renderMarchPlan(): void {
@@ -343,12 +354,7 @@ function showSetup(): void {
       const addRow = (idx: number, condition?: MarchStart, wait = 0) => {
         const segment = segmentLabel(unit, idx);
         if (!segment) return;
-        const parts = [];
-        if (condition && (condition.kind !== 'time' || condition.seconds > 0)) {
-          parts.push(describeCondition(condition));
-          if (condition.kind !== 'time' && condition.fallback !== undefined) parts.push(`合図なしなら開戦 ${condition.fallback} 秒後`);
-        }
-        if (wait > 0) parts.push(`到着後 ${wait} 秒待つ`);
+        const parts = marchDetails(plan.army.units, condition, wait);
         if (parts.length) rows.push(`<li><button type="button" data-plan-unit="${index}" data-plan-point="${idx}">
           ${unitLabel(unit, index)}・${esc(segment)}</button> ${esc(parts.join(' ／ '))}</li>`);
       };
@@ -576,10 +582,33 @@ function showSetup(): void {
     for (const u of enemyUnits) drawUnitRanges(ctx, view, u.pos, fieldLines);
     for (const u of plan.army.units) drawUnitRanges(ctx, view, u.pos, fieldLines);
     if (fieldLines.enemyRoute) {
-      for (const u of enemyUnits) drawArrow(ctx, view, u.pos, u.path, MARCH_ROUTE_COLOR.enemy, 1.45);
+      for (const u of enemyUnits) {
+        if (u !== inspectedEnemy) drawArrow(ctx, view, u.pos, u.path, MARCH_ROUTE_COLOR.enemy, 1.45);
+      }
+      if (inspectedEnemy) drawArrow(ctx, view, inspectedEnemy.pos, inspectedEnemy.path, INSPECTED_ENEMY_ROUTE_COLOR, 1.45);
     }
     for (const u of plan.army.units) {
       if (fieldLines.route || u === editing || pickingArrival) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
+    }
+    if (fieldLines.enemyRoute && inspectedEnemy) {
+      ctx.save();
+      ctx.strokeStyle = INSPECTED_ENEMY_ROUTE_COLOR;
+      ctx.lineWidth = 2;
+      ctx.font = 'bold 11px sans-serif';
+      for (const [index, point] of inspectedEnemy.path.entries()) {
+        const { x, y } = view.toScreen(point);
+        const name = waypointLabel(point, index);
+        const onRight = x + 8 + ctx.measureText(name).width <= view.size;
+        ctx.textAlign = onRight ? 'left' : 'right';
+        ctx.beginPath();
+        ctx.arc(x, y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#fff';
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = INSPECTED_ENEMY_ROUTE_COLOR;
+        ctx.fillText(name, x + (onRight ? 8 : -8), Math.max(12, y - 5));
+      }
+      ctx.restore();
     }
     if (editing && editingPath && mode.kind === 'draw' && !mode.placing && !pickingArrival && !segment?.point) {
       const index = activeVertex ?? -1;
@@ -703,7 +732,7 @@ function showSetup(): void {
       ? '線の行き先をタップするか、ドラッグして指定します。'
       : editing
         ? '線をタップすると区間を選択、ドラッグすると頂点を追加。丸印はドラッグで移動、ダブルクリック・ダブルタップで削除。'
-        : '味方はドラッグで配置を移動。敵はタップで情報を確認できます。';
+        : '味方はドラッグで配置を移動。敵部隊やピンクの矢印をタップすると進軍経路を確認できます。';
   }
 
   /** 選択中の部隊をまとめて delta だけ動かす（配置範囲内に収め、重なるなら動かさない） */
@@ -759,12 +788,11 @@ function showSetup(): void {
     return nearest;
   }
 
-  function routeAt(p: Vec): RouteHit | undefined {
-    if (!fieldLines.route) return undefined;
+  function routeAt(units: UnitSetup[], p: Vec): RouteHit | undefined {
     let nearest: RouteHit | undefined;
     let distance = fieldDistance(12);
     // 等距離なら、盤面で上に描かれた経路を選ぶ。
-    for (const unit of [...plan.army.units].reverse()) {
+    for (const unit of [...units].reverse()) {
       const segment = routeSegmentAt(unit, p, distance);
       if (!segment) continue;
       nearest = { unit, index: segment.index, point: segment.point };
@@ -778,8 +806,10 @@ function showSetup(): void {
     if (enemy && unitBodyContains(cfg, enemy.pos, initialHeading(enemy.pos, enemy.path, 'enemy'), p)) return undefined;
     const segment = editing && routeSegmentAt(editing, p, fieldDistance(12));
     if (editing && segment) return { unit: editing, index: segment.index, point: segment.point };
-    return routeAt(p);
+    return fieldLines.route ? routeAt(plan.army.units, p) : undefined;
   }
+
+  const enemyRouteUnitAt = (p: Vec) => fieldLines.enemyRoute ? routeAt(enemyPreset().army.units, p)?.unit : undefined;
 
   function* waypointHits(unit: UnitSetup, p: Vec) {
     const { path } = unit;
@@ -883,7 +913,7 @@ function showSetup(): void {
       drag = selected.has(u.id) ? { kind: 'move', last: p, route } : null;
     } else {
       if (!ev.shiftKey && !enemy) selected.clear();
-      drag = { kind: 'box', from: p, to: p, enemy };
+      drag = { kind: 'box', from: p, to: p, enemy: enemy ?? (ev.shiftKey ? undefined : enemyRouteUnitAt(p)) };
     }
     renderPanel();
     draw();
@@ -947,7 +977,7 @@ function showSetup(): void {
       }
     } else if (drag.kind === 'board' && !drag.moved && dist(drag.from, p) <= fieldDistance(5)) {
       const unit = unitAt(p);
-      const enemy = enemyAt(p);
+      const enemy = enemyAt(p) ?? enemyRouteUnitAt(p);
       if (unit) selectUnit(unit);
       else if (enemy) selectEnemy(enemy);
       else exitRouteEditor();
@@ -1006,6 +1036,12 @@ function showSetup(): void {
     const preset = enemyPreset();
     const units = preset.army.units;
     const unit = enemySelection(units);
+    const route = unit?.path.map((_, index) => {
+      const start = unit.path[index - 1];
+      const details = marchDetails(units, index === 0 ? unit.marchStart : start?.next, start?.wait);
+      const timing = details.join(' ／ ') || (index === 0 ? '開戦後すぐ進む' : '到着したら進む');
+      return `<li><strong>${esc(segmentOptionLabel(unit, index))}</strong><span>${esc(timing)}</span></li>`;
+    }).join('');
     enemyControls.innerHTML = `
       <p class="enemy-preset">敵プリセット <strong>${esc(preset.name)}</strong></p>
       ${unitGrid(units, 'enemy', (enemy) => enemy === unit)}
@@ -1013,7 +1049,8 @@ function showSetup(): void {
         <div><dt>兵種</dt><dd>${TYPE_NAME[unit.type]}</dd></div>
         <div><dt>索敵時の反応</dt><dd>${REACTION_LABEL[unit.reaction]}</dd></div>
         <div><dt>進軍経路</dt><dd>${unit.path.length ? `${unit.path.length} 区間` : 'なし'}</dd></div>
-      </dl>` : ''}`;
+      </dl>` : ''}
+      ${route ? `<ul class="enemy-route" aria-label="敵の進軍経路">${route}</ul>` : ''}`;
   }
 
   function renderPanel(): void {

@@ -197,6 +197,24 @@ canvas {
   margin: 0;
   font-weight: bold;
 }
+.enemy-route {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.enemy-route li {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  padding: 5px 8px;
+  border-left: 3px solid #942b53;
+  background: #fbf1f5;
+}
+.enemy-route span {
+  font-size: 12px;
+}
 .unit-grid .swatch {
   flex: 0 0 7px;
   width: 7px;
