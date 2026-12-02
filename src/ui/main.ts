@@ -163,6 +163,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
   if (replay) {
     const { history } = replay;
     panel.append(history.section);
+    history.renderThrough(replay.result.frames.length - 1);
     history.callbacks.filter = undefined;
     history.callbacks.seek = (step, unit) => {
       setupListeners.abort();
@@ -1333,10 +1334,11 @@ function createBattleHistory(setup: BattleSetup, events: MarchEvent[], dt: numbe
     applyFilters();
   }
 
-  section.addEventListener('change', () => {
+  unitFilter.addEventListener('change', () => {
     applyFilters();
     callbacks.filter?.(selectedUnit());
   });
+  actionFilter.addEventListener('change', applyFilters);
   list.addEventListener('click', (event) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-history-step]');
     if (button) callbacks.seek?.(Number(button.dataset.historyStep), button.dataset.historyUnit!);
@@ -1525,7 +1527,10 @@ function showBattle(replay = createReplay(), selection?: { step: number; unit: s
     showSetup(replay);
   });
   render();
-  if (selection) canvas.scrollIntoView({ block: 'nearest' });
+  if (selection) {
+    canvas.scrollIntoView({ block: 'nearest' });
+    playBtn.focus({ preventScroll: true });
+  }
   raf = requestAnimationFrame(tick);
 }
 
