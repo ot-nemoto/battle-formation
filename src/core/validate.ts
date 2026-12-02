@@ -31,6 +31,17 @@ export function validateArmy(army: ArmySetup, side: Side, cfg: GameConfig): stri
     if (!validCondition(u.marchStart) || u.path.some((point) => !validCondition(point.next))) {
       errors.push(`進軍条件は他の味方部隊または0秒以上の時間を指定: ${u.id}`);
     }
+    const branches = u.path.filter((point) => point.next && point.next.kind !== 'time' && point.next.alternate !== undefined);
+    const branchAtStart = u.marchStart?.kind !== 'time' && u.marchStart?.alternate !== undefined;
+    if (branchAtStart || branches.length > 1 || branches.some((point) => {
+        const signal = point.next;
+        if (!signal || signal.kind === 'time' || !signal.alternate) return true;
+        const { x, y } = signal.alternate;
+        return point === u.path.at(-1) || signal.fallback === undefined
+          || ![x, y].every((value) => Number.isFinite(value) && value >= 0 && value <= cfg.fieldSize);
+      })) {
+      errors.push(`分岐は途中の頂点1か所に設定し、期限と盤面内の行き先を指定: ${u.id}`);
+    }
     if (u.path.some((point) => point.wait !== undefined && (!Number.isFinite(point.wait) || point.wait < 0))) {
       errors.push(`経由点の待機時間は0秒以上で指定: ${u.id}`);
     }

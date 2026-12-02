@@ -509,6 +509,60 @@ describe('進軍のタイミング', () => {
     ]);
   });
 
+  it.each([
+    { enemyY: 4.75, choice: 'signal' },
+    { enemyY: 5, choice: 'signal' },
+    { enemyY: 5.25, choice: 'timeout' },
+    { enemyY: undefined, choice: 'timeout' },
+  ])('接敵が期限前・同時・後・なしの場合の分岐: $enemyY → $choice', ({ enemyY, choice }) => {
+    const alternate = { x: 0.5, y: 2.5 };
+    const normal = { x: 1, y: 4 };
+    const result = runBattle({
+      player: soloArmy([
+        { id: 'march', type: 'spear', pos: { x: 1, y: 1 },
+          path: [{ x: 1, y: 2.5, next: { kind: 'contact', allyId: 'relay', fallback: 1, alternate } }, normal] },
+        { id: 'relay', type: 'spear', pos: { x: 6, y: 3 }, reaction: 'hold' },
+      ]),
+      enemy: soloArmy([enemyY === undefined
+        ? { id: 'enemy', type: 'spear', pos: { x: 9, y: 9 }, reaction: 'hold' }
+        : { id: 'enemy', type: 'spear', pos: { x: 6, y: enemyY }, path: [{ x: 6, y: 3 }] }]),
+    }, makeConfig({ speed: 1, deployDepth: 6, timeLimit: 4 }));
+    const branchEvents = result.marchEvents.filter((event) => event.kind === 'branch');
+    expect(branchEvents).toMatchObject([{ kind: 'branch', unit: 'P:march', waypointIndex: 0, deadline: 1, choice }]);
+    expect(branchEvents[0]?.time).toBeCloseTo(1.5);
+    const contact = result.events.find((event) => event.kind === 'contact' && event.a === 'P:relay');
+    if (enemyY === undefined) expect(contact).toBeUndefined();
+    else expect(contact?.time).toBeCloseTo(enemyY - 4);
+    const destination = choice === 'signal' ? normal : alternate;
+    const arrived = result.frames.at(-1)?.units.find((unit) => unit.id === 'P:march');
+    expect(arrived?.x).toBeCloseTo(destination.x);
+    expect(arrived?.y).toBeCloseTo(destination.y);
+    expect(result.marchEvents).toContainEqual(expect.objectContaining({
+      unit: 'P:march', kind: 'arrive', waypointIndex: 1,
+      ...(choice === 'timeout' && { alternate: true }),
+    }));
+  });
+
+  it.each([{ deadline: 1, choice: 'signal' }, { deadline: 0.95, choice: 'timeout' }])(
+    '到着合図が期限と同時なら通常経路を選び、期限後なら別の行き先を維持する',
+    ({ deadline, choice }) => {
+      const result = runBattle({
+        player: soloArmy([
+          { id: 'march', type: 'spear', pos: { x: 1, y: 2 }, path: [
+            { x: 1, y: 2.25, next: { kind: 'arrival', allyId: 'relay', waypointId: 'A', fallback: deadline, alternate: { x: 0.5, y: 2.25 } } },
+            { x: 1, y: 3 },
+          ] },
+          { id: 'relay', type: 'spear', pos: { x: 5, y: 2 }, path: [{ x: 5, y: 3, id: 'A' }] },
+        ]),
+        enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 } }]),
+      }, makeConfig({ speed: 1, timeLimit: 2 }));
+      const branches = result.marchEvents.filter((event) => event.kind === 'branch');
+      expect(branches).toMatchObject([{ kind: 'branch', unit: 'P:march', waypointIndex: 0, deadline, choice }]);
+      expect(branches[0]?.time).toBeCloseTo(deadline);
+      expect(result.frames.at(-1)?.units[0].x).toBeCloseTo(choice === 'signal' ? 1 : 0.5);
+    },
+  );
+
   it('フレームより短い到着後の待機と、それに続く開戦時刻待ちを別々に記録する', () => {
     const result = runBattle({
       player: soloArmy([{

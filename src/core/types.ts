@@ -18,6 +18,8 @@ export interface MarchWaypoint extends Vec {
 export type MarchSignal = ({ kind: 'contact' } | { kind: 'arrival'; waypointId: string }) & {
   allyId: string;
   fallback?: number;
+  /** 期限までに合図がなかったときに向かう終点 */
+  alternate?: Vec;
 };
 export type MarchStart = { kind: 'time'; seconds: number } | MarchSignal;
 export type MarchWait =

@@ -93,6 +93,14 @@ export function getPreset(id: string): Preset {
 export function mirrorArmy(army: ArmySetup, fieldSize = 10): ArmySetup {
   const m = (p: Vec): Vec => ({ x: p.x, y: fieldSize - p.y });
   return {
-    units: army.units.map((u) => ({ ...u, pos: m(u.pos), path: u.path.map((point) => ({ ...point, ...m(point) })) })),
+    units: army.units.map((u) => ({
+      ...u, pos: m(u.pos), path: u.path.map((point) => {
+        const next = point.next;
+        return {
+          ...point, ...m(point),
+          ...(next?.kind !== 'time' && next?.alternate && { next: { ...next, alternate: m(next.alternate) } }),
+        };
+      }),
+    })),
   };
 }

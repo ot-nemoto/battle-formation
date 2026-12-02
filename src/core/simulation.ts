@@ -8,6 +8,7 @@ import type {
   EndReason,
   Frame,
   MarchStart,
+  MarchSignal,
   MarchWait,
   MarchWaypoint,
   Reaction,
@@ -40,7 +41,8 @@ export type BattleEvent =
   | { time: number; kind: 'goal'; unit: string };
 
 export type MarchEvent = { time: number; unit: string } & (
-  | { kind: 'arrive' | 'depart'; waypointIndex: number }
+  | { kind: 'arrive' | 'depart'; waypointIndex: number; alternate?: boolean }
+  | { kind: 'branch'; waypointIndex: number; choice: 'signal' | 'timeout'; deadline: number }
   | { kind: 'wait'; waypointIndex: number; position: Vec; wait: MarchWait; fixed: boolean }
   | { kind: 'interrupt'; target: string; reaction: Reaction; source?: 'ripple' }
 );
@@ -61,6 +63,7 @@ interface UnitState {
   resumeAt: number;
   /** 次に向かう矢印の点の番号（path.length なら矢印を消化済み＝待機） */
   pathIdx: number;
+  branchChoice?: 'signal' | 'timeout';
   reaction: Reaction;
   target: UnitState | null;
   targetFromRipple: boolean;
@@ -106,7 +109,7 @@ export class Simulation {
   result: Omit<BattleResult, 'frames'> | null = null;
   /** 接敵の開始ステップ（キー：両部隊の内部ID） */
   private contactStart = new Map<string, number>();
-  private readonly contacted = new Set<string>();
+  private readonly firstContact = new Map<string, number>();
   private readonly waypointArrivals = new Map<string, Map<string, number>>();
   private readonly arrivalTargets = new Map<string, Set<string>>();
   private readonly marchingTo = new Map<UnitState, number>();
@@ -197,8 +200,8 @@ export class Simulation {
         liveKeys.add(key);
         if (!this.contactStart.has(key)) {
           this.contactStart.set(key, this.steps);
-          this.contacted.add(u.id);
-          this.contacted.add(e.id);
+          if (!this.firstContact.has(u.id)) this.firstContact.set(u.id, t);
+          if (!this.firstContact.has(e.id)) this.firstContact.set(e.id, t);
           this.events.push({ time: t, kind: 'contact', a: u.id, b: e.id });
           if (cfg.battleRippleRadius > EPS && cfg.battleRippleSpeed > EPS) {
             this.ripples.push({
@@ -261,7 +264,7 @@ export class Simulation {
         // 本陣判定が先に成立しても、その移動で踏んだ頂点は履歴に残す。
         const waypoint = u.path[u.pathIdx];
         if (arrived.has(u) && !u.target && waypoint && dist(u.pos, waypoint) <= EPS && !this.marchWait(u, t)) {
-          this.marchEvents.push({ time: this.time, kind: 'arrive', unit: u.id, waypointIndex: u.pathIdx });
+          this.recordArrival(u, u.pathIdx, this.time);
         }
         this.events.push({ time: this.time, kind: 'goal', unit: u.id });
       }
@@ -401,10 +404,8 @@ export class Simulation {
       return time + EPS < condition.seconds ? { kind: stage, remaining: condition.seconds - time } : undefined;
     }
     const allyId = qualify(u.side, condition.allyId);
-    const arrival = condition.kind === 'arrival' ? this.waypointArrivals.get(allyId)?.get(condition.waypointId) : undefined;
-    const released = condition.kind === 'contact'
-      ? this.contacted.has(allyId)
-      : arrival !== undefined && arrival <= time + EPS;
+    const signalTime = this.signalTime(allyId, condition);
+    const released = signalTime !== undefined && signalTime <= time + EPS;
     if (released || (condition.fallback !== undefined && time + EPS >= condition.fallback)) return undefined;
     const fallbackRemaining = condition.fallback === undefined ? undefined : condition.fallback - time;
     return condition.kind === 'contact'
@@ -412,12 +413,37 @@ export class Simulation {
       : { kind: 'arrival', allyId, waypointId: condition.waypointId, fallbackRemaining };
   }
 
+  private signalTime(allyId: string, condition: MarchSignal): number | undefined {
+    return condition.kind === 'contact' ? this.firstContact.get(allyId)
+      : this.waypointArrivals.get(allyId)?.get(condition.waypointId);
+  }
+
+  private chooseMarchBranch(unit: UnitState, time: number, conditionsAt: number): void {
+    if (unit.branchChoice || unit.pathIdx >= unit.path.length) return;
+    const condition = unit.path[unit.pathIdx - 1]?.next;
+    if (!condition || condition.kind === 'time' || !condition.alternate || condition.fallback === undefined) return;
+    const signalTime = this.signalTime(qualify(unit.side, condition.allyId), condition);
+    const choice = signalTime !== undefined && signalTime <= Math.min(condition.fallback, conditionsAt) + EPS ? 'signal' : 'timeout';
+    unit.branchChoice = choice;
+    if (choice === 'timeout') unit.path.splice(unit.pathIdx, unit.path.length - unit.pathIdx, { ...condition.alternate });
+    this.marchEvents.push({ time, kind: 'branch', unit: unit.id, waypointIndex: unit.pathIdx - 1, choice, deadline: condition.fallback });
+  }
+
+  private recordArrival(unit: UnitState, waypointIndex: number, time: number): void {
+    this.marchEvents.push({
+      time, kind: 'arrive', unit: unit.id, waypointIndex,
+      ...(unit.branchChoice === 'timeout' && { alternate: true }),
+    });
+  }
+
   private nextPathPoint(u: UnitState, time: number, conditionsAt = time, logWait = false): Vec | undefined {
-    if (this.isMarchWaiting(u, time, conditionsAt, logWait)) return undefined;
-    while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) {
+    while (!this.isMarchWaiting(u, time, conditionsAt, logWait)) {
+      this.chooseMarchBranch(u, time, conditionsAt);
+      const destination = u.path[u.pathIdx];
+      if (!destination || dist(u.pos, destination) > EPS) return destination;
       const waypointIndex = u.pathIdx++;
       const point = u.path[waypointIndex];
-      this.marchEvents.push({ time, kind: 'arrive', unit: u.id, waypointIndex });
+      this.recordArrival(u, waypointIndex, time);
       if (point.id) {
         let reached = this.waypointArrivals.get(u.id);
         if (!reached) this.waypointArrivals.set(u.id, reached = new Map());
@@ -426,9 +452,8 @@ export class Simulation {
       }
       const wait = point.wait ?? 0;
       u.resumeAt = wait > EPS ? time + wait : 0;
-      if (this.isMarchWaiting(u, time, conditionsAt, logWait)) return undefined;
     }
-    return u.path[u.pathIdx];
+    return undefined;
   }
 
   private isMarchWaiting(unit: UnitState, time: number, conditionsAt: number, logWait: boolean): boolean {
@@ -630,7 +655,10 @@ export class Simulation {
       if (!unit.target && unit.pathIdx < unit.path.length && this.marchingTo.get(unit) !== unit.pathIdx) {
         this.marchingTo.set(unit, unit.pathIdx);
         // 最初に移動が見える観戦フレームに合わせる。
-        this.marchEvents.push({ time: this.time + this.cfg.dt, kind: 'depart', unit: unit.id, waypointIndex: unit.pathIdx });
+        this.marchEvents.push({
+          time: this.time + this.cfg.dt, kind: 'depart', unit: unit.id, waypointIndex: unit.pathIdx,
+          ...(unit.branchChoice === 'timeout' && { alternate: true }),
+        });
       }
       if (this.ripples.length > 0) {
         const segment = { start: unit.pos, delta, distance };
