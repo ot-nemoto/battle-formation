@@ -85,13 +85,14 @@ function showSetup(): void {
   let activeTab: SetupTab = 'orders';
   let selectedEnemyId: string | undefined;
   type RouteHit = { unit: UnitSetup; index: number; point: Vec };
+  type RoutePick = RouteHit & { gap: number; onUnit?: boolean };
   let mode: { kind: 'select' } | { kind: 'draw'; unitId: string; placing: boolean } = { kind: 'select' };
   let drag:
     | null
     | { kind: 'move'; last: Vec; route?: RouteHit }
     | { kind: 'box'; from: Vec; to: Vec; enemy?: UnitSetup }
     | { kind: 'board'; from: Vec; moved: boolean }
-    | { kind: 'segment'; hit: RouteHit; from: Vec; point?: Vec }
+    | { kind: 'segment'; hit: RoutePick; from: Vec; point?: Vec }
     | { kind: 'waypoint'; index: number; from: Vec; point: Vec; moved: boolean }
     | { kind: 'draw'; anchor: Vec; end?: Vec } = null;
   let lastVertexTap: { unit: UnitSetup; index: number; time: number; pointerType: string } | undefined;
@@ -788,28 +789,32 @@ function showSetup(): void {
     return nearest;
   }
 
-  function routeAt(units: UnitSetup[], p: Vec): RouteHit | undefined {
-    let nearest: RouteHit | undefined;
-    let distance = fieldDistance(12);
+  function routeAt(units: UnitSetup[], p: Vec, distance = fieldDistance(12)): RoutePick | undefined {
+    let nearest: RoutePick | undefined;
     // 等距離なら、盤面で上に描かれた経路を選ぶ。
     for (const unit of [...units].reverse()) {
       const segment = routeSegmentAt(unit, p, distance);
       if (!segment) continue;
-      nearest = { unit, index: segment.index, point: segment.point };
+      nearest = { unit, ...segment };
       distance = segment.gap;
     }
     return nearest;
   }
 
-  function routeForGesture(p: Vec, unit: UnitSetup | undefined, enemy: UnitSetup | undefined, editing: UnitSetup | undefined): RouteHit | undefined {
-    if (unit && unitBodyContains(cfg, unit.pos, initialHeading(unit.pos, unit.path, 'player'), p)) return undefined;
+  function routeForGesture(p: Vec, unit: UnitSetup | undefined, enemy: UnitSetup | undefined, editing: UnitSetup | undefined): RoutePick | undefined {
     if (enemy && unitBodyContains(cfg, enemy.pos, initialHeading(enemy.pos, enemy.path, 'enemy'), p)) return undefined;
+    const onUnit = unit !== undefined && unitBodyContains(cfg, unit.pos, initialHeading(unit.pos, unit.path, 'player'), p);
     const segment = editing && routeSegmentAt(editing, p, fieldDistance(12));
-    if (editing && segment) return { unit: editing, index: segment.index, point: segment.point };
+    if (editing && segment) {
+      const hit = { unit: editing, ...segment, onUnit };
+      if (!onUnit || (editing === unit && canInsertVertex(hit))) return hit;
+    }
+    if (onUnit) return undefined;
     return fieldLines.route ? routeAt(plan.army.units, p) : undefined;
   }
 
-  const enemyRouteUnitAt = (p: Vec) => fieldLines.enemyRoute ? routeAt(enemyPreset().army.units, p)?.unit : undefined;
+  const enemyRouteUnitAt = (p: Vec, distance?: number) =>
+    fieldLines.enemyRoute ? routeAt(enemyPreset().army.units, p, distance)?.unit : undefined;
 
   function* waypointHits(unit: UnitSetup, p: Vec) {
     const { path } = unit;
@@ -896,7 +901,8 @@ function showSetup(): void {
     const u = unitAt(p);
     const enemy = !editing && (u || ev.shiftKey) ? undefined : enemyAt(p);
     const route = !editing && ev.shiftKey ? undefined : routeForGesture(p, u, enemy, editing);
-    if (route && (editing || !u)) {
+    const enemyOnRoute = !u && !enemy && !ev.shiftKey ? enemyRouteUnitAt(p, route?.gap) : undefined;
+    if (route && !enemyOnRoute && (editing || !u)) {
       selectSegment(route);
       drag = { kind: 'segment', hit: route, from: p };
     } else if (editing) {
@@ -913,7 +919,7 @@ function showSetup(): void {
       drag = selected.has(u.id) ? { kind: 'move', last: p, route } : null;
     } else {
       if (!ev.shiftKey && !enemy) selected.clear();
-      drag = { kind: 'box', from: p, to: p, enemy: enemy ?? (ev.shiftKey ? undefined : enemyRouteUnitAt(p)) };
+      drag = { kind: 'box', from: p, to: p, enemy: enemy ?? enemyOnRoute };
     }
     renderPanel();
     draw();
@@ -985,6 +991,8 @@ function showSetup(): void {
       if (drag.point || dist(drag.from, p) > fieldDistance(5)) {
         const point = clampField(add(drag.hit.point, sub(p, drag.from)));
         insertVertex({ ...drag.hit, point });
+      } else if (drag.hit.onUnit) {
+        selectUnit(drag.hit.unit);
       }
     } else if (drag.kind === 'waypoint') {
       const editing = editingUnit();
