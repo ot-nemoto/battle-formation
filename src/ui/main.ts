@@ -53,6 +53,13 @@ function bindFieldLineControls(redraw: () => void): void {
 const REACTION_LABEL: Record<Reaction, string> = { advance: '進む', hold: '止まる', retreat: '引く' };
 const unitLabel = (unit: UnitSetup, index: number) => `${index + 1} ${TYPE_NAME[unit.type]}`;
 const waypointLabel = (point: MarchWaypoint, index: number) => point.name?.trim() || `頂点 ${index + 1}`;
+
+function segmentLabel(unit: UnitSetup, index: number): string | undefined {
+  const to = unit.path[index + 1];
+  if (!to) return undefined;
+  const from = index < 0 ? '初期位置' : waypointLabel(unit.path[index], index);
+  return `${from} → ${waypointLabel(to, index + 1)}`;
+}
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 function orderColor(unitId: string): string {
@@ -210,7 +217,8 @@ function showSetup(): void {
     const point = activeVertex === undefined ? undefined : unit.path[activeVertex];
     const name = point ? `<label class="route-timing">地点名 <input type="text" id="waypoint-name" maxlength="20"
       placeholder="頂点 ${(activeVertex ?? 0) + 1}" value="${esc(point.name ?? '')}"></label>` : '';
-    if (point && activeVertex === unit.path.length - 1) return name;
+    const segment = segmentLabel(unit, activeVertex ?? -1);
+    if (!segment) return name;
     const start = getCondition(unit);
     const signal = start?.kind === 'contact' || start?.kind === 'arrival' ? start : undefined;
     const value = signal?.kind === 'contact' ? `contact:${signal.allyId}` : start?.kind ?? (point ? 'none' : 'time');
@@ -225,6 +233,7 @@ function showSetup(): void {
       aria-label="${label}" min="0" step="0.1" value="${esc(String(n))}">`;
     const follow = point ? '次の区間' : '出発';
     return `${name}<div class="route-timing">
+      <div class="route-segment">対象区間 <strong data-route-segment>${esc(segment)}</strong></div>
       <label>${follow}の合図 <select id="march-trigger">
         ${options.map(([key, label]) => `<option value="${esc(key)}" ${key === value ? 'selected' : ''}
           ${key === 'arrival' && !hasTargets && key !== value ? 'disabled' : ''}>${label}</option>`).join('')}
@@ -271,7 +280,9 @@ function showSetup(): void {
   function renderMarchPlan(): void {
     const rows: string[] = [];
     for (const [index, unit] of plan.army.units.entries()) {
-      const addRow = (label: string, idx: number, condition?: MarchStart, wait = 0) => {
+      const addRow = (idx: number, condition?: MarchStart, wait = 0) => {
+        const segment = segmentLabel(unit, idx);
+        if (!segment) return;
         const parts = [];
         if (condition && (condition.kind !== 'time' || condition.seconds > 0)) {
           parts.push(describeCondition(condition));
@@ -279,10 +290,10 @@ function showSetup(): void {
         }
         if (wait > 0) parts.push(`到着後 ${wait} 秒待つ`);
         if (parts.length) rows.push(`<li><button type="button" data-plan-unit="${index}" data-plan-point="${idx}">
-          ${unitLabel(unit, index)}・${esc(label)}</button> ${esc(parts.join(' ／ '))}</li>`);
+          ${unitLabel(unit, index)}・${esc(segment)}</button> ${esc(parts.join(' ／ '))}</li>`);
       };
-      if (unit.path.length) addRow('出発', -1, unit.marchStart);
-      unit.path.slice(0, -1).forEach((point, idx) => addRow(waypointLabel(point, idx), idx, point.next, point.wait));
+      addRow(-1, unit.marchStart);
+      unit.path.slice(0, -1).forEach((point, idx) => addRow(idx, point.next, point.wait));
     }
     planItems.innerHTML = rows.length ? `<ul>${rows.join('')}</ul>` : '<p class="small">矢印や頂点に設定した進軍条件がここに表示されます。</p>';
   }
@@ -367,6 +378,8 @@ function showSetup(): void {
     if (!(input instanceof HTMLInputElement) || !unit) return;
     if (input.id === 'waypoint-name') {
       patchVertex(unit, { name: input.value });
+      const segment = routeControls.querySelector('[data-route-segment]');
+      if (segment) segment.textContent = segmentLabel(unit, activeVertex ?? -1) ?? '';
       savePlan(plan);
       renderMarchPlan();
       draw();
@@ -453,6 +466,23 @@ function showSetup(): void {
     }
     for (const u of plan.army.units) {
       if (fieldLines.route || u === editing || pickingArrival) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
+    }
+    if (editing && editingPath && mode.kind === 'draw' && !mode.placing && !pickingArrival) {
+      const index = activeVertex ?? -1;
+      const to = editingPath[index + 1];
+      if (to) {
+        const a = view.toScreen(editingPath[index] ?? editing.pos);
+        const b = view.toScreen(to);
+        ctx.save();
+        ctx.strokeStyle = '#303844';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
     if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333333');
     for (const u of enemyUnits) {

@@ -70,6 +70,11 @@ canvas {
   align-items: center;
   gap: 4px;
 }
+.route-segment {
+  flex: 1 0 100%;
+  color: #303844;
+  overflow-wrap: anywhere;
+}
 .route-timing input {
   width: 5em;
 }

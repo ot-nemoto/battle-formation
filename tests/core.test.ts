@@ -320,6 +320,30 @@ describe('段階1：戦闘コア', () => {
 });
 
 describe('進軍のタイミング', () => {
+  it('1本の経路のAからBは開戦10秒後に、BからCは味方の接敵後に進む', () => {
+    const cfg = makeConfig({ speed: 0.5, timeLimit: 15 });
+    const result = runBattle({
+      player: soloArmy([
+        { id: 'u1', type: 'spear', pos: { x: 8, y: 2.5 }, path: [{ x: 8, y: 9.5 }] },
+        { id: 'u2', type: 'archer', pos: { x: 1, y: 2 }, path: [
+          { x: 1, y: 2.5, name: 'A', next: { kind: 'time', seconds: 10 } },
+          { x: 1, y: 3, name: 'B', next: { kind: 'contact', allyId: 'u1' } },
+          { x: 2, y: 3, name: 'C' },
+        ] },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 8, y: 9.5 }, reaction: 'hold' }]),
+    }, cfg);
+    const at = (time: number) => result.frames[Math.round(time / cfg.dt)].units.find((u) => u.id === 'P:u2')!;
+    expect(at(9.95).y).toBeCloseTo(2.5);
+    expect(at(10.05).y).toBeGreaterThan(2.5);
+    expect(at(11.5)).toMatchObject({ x: 1, marchWait: { kind: 'contact', allyId: 'P:u1' } });
+    const contact = result.events.find((event) => event.kind === 'contact' && event.a === 'P:u1');
+    expect(contact?.time).toBeGreaterThan(11.5);
+    expect(at(contact!.time).x).toBe(1);
+    expect(at(contact!.time + cfg.dt).x).toBeGreaterThan(1);
+    expect(at(15).x).toBeCloseTo(2);
+  });
+
   it('現在地と重なる頂点の到着合図も部隊の処理順でずれない', () => {
     const setup: BattleSetup = {
       player: soloArmy([
