@@ -1,6 +1,7 @@
 import type { GameConfig } from '../core/config';
-import type { Side, UnitType, Vec } from '../core/types';
+import type { BattleRipple, Side, UnitType, Vec } from '../core/types';
 import { deployRange } from '../core/validate';
+import type { FieldLineVisibility } from './state';
 
 /** 画面表示用の定数（ゲームの数値ではない） */
 export const VIEW = {
@@ -11,8 +12,11 @@ export const VIEW = {
 export const TYPE_LABEL: Record<UnitType, string> = { spear: '槍', cavalry: '騎', archer: '弓' };
 export const TYPE_NAME: Record<UnitType, string> = { spear: '槍隊', cavalry: '騎馬隊', archer: '弓隊' };
 const TYPE_COLOR: Record<UnitType, string> = { spear: '#f0c419', cavalry: '#3fb26b', archer: '#a374e0' };
+const ALERT_COLOR = '#a64b1c';
+const SIGHT_RANGE_COLOR = '#7177a8';
 const MOVEMENT_RANGE_COLOR = '#286c69';
 const SIDE_COLOR: Record<Side, string> = { player: '#2f6fd6', enemy: '#d0413b' };
+export const MARCH_ROUTE_COLOR: Record<Side, string> = { player: SIDE_COLOR.player, enemy: '#d64b79' };
 export const ORDER_COLORS = ['#ff8c1a', '#17b6c4', '#e0479e', '#7cc242', '#8a6cff', '#f25c54', '#3aa0ff', '#c9a227', '#4fd1a5', '#b07cf0'];
 
 /** 戦場座標 ⇔ 画面座標。プレイヤー（y 小）が画面下になるよう上下を反転する */
@@ -103,6 +107,18 @@ export interface UnitDrawOpts {
   orderColor?: string;
 }
 
+const UNIT_BODY = { halfWidth: 0.78, rear: 0.6, shoulder: 0.42, noseHalfWidth: 0.35, front: 0.94 };
+
+/** 盤面に描かれた部隊本体をタップしたか。座標はマス単位。 */
+export function unitBodyContains(cfg: GameConfig, center: Vec, heading: number, point: Vec): boolean {
+  const size = cfg.allyCollisionDistance / 2;
+  const dx = point.x - center.x, dy = point.y - center.y;
+  const forward = (dx * Math.cos(heading) + dy * Math.sin(heading)) / size;
+  const lateral = Math.abs(dx * Math.sin(heading) - dy * Math.cos(heading)) / size;
+  const halfWidth = forward <= UNIT_BODY.shoulder ? UNIT_BODY.halfWidth : UNIT_BODY.noseHalfWidth;
+  return forward >= -UNIT_BODY.rear && forward <= UNIT_BODY.front && lateral <= halfWidth;
+}
+
 /** 部隊の向き、兵種、残り兵数と戦闘範囲 */
 export function drawUnit(
   ctx: CanvasRenderingContext2D,
@@ -121,14 +137,14 @@ export function drawUnit(
   ctx.translate(c.x, c.y);
   ctx.rotate(Math.PI / 2 - heading);
   ctx.beginPath();
-  ctx.moveTo(-body * 0.78, body * 0.6);
-  ctx.lineTo(-body * 0.78, -body * 0.42);
-  ctx.lineTo(-body * 0.35, -body * 0.42);
-  ctx.lineTo(-body * 0.35, -body * 0.94);
-  ctx.lineTo(body * 0.35, -body * 0.94);
-  ctx.lineTo(body * 0.35, -body * 0.42);
-  ctx.lineTo(body * 0.78, -body * 0.42);
-  ctx.lineTo(body * 0.78, body * 0.6);
+  ctx.moveTo(-body * UNIT_BODY.halfWidth, body * UNIT_BODY.rear);
+  ctx.lineTo(-body * UNIT_BODY.halfWidth, -body * UNIT_BODY.shoulder);
+  ctx.lineTo(-body * UNIT_BODY.noseHalfWidth, -body * UNIT_BODY.shoulder);
+  ctx.lineTo(-body * UNIT_BODY.noseHalfWidth, -body * UNIT_BODY.front);
+  ctx.lineTo(body * UNIT_BODY.noseHalfWidth, -body * UNIT_BODY.front);
+  ctx.lineTo(body * UNIT_BODY.noseHalfWidth, -body * UNIT_BODY.shoulder);
+  ctx.lineTo(body * UNIT_BODY.halfWidth, -body * UNIT_BODY.shoulder);
+  ctx.lineTo(body * UNIT_BODY.halfWidth, body * UNIT_BODY.rear);
   ctx.closePath();
   ctx.fillStyle = SIDE_COLOR[side];
   ctx.fill();
@@ -171,58 +187,123 @@ export function drawUnit(
   ctx.restore();
 }
 
-/** 味方の部隊中心が入れない範囲と、接敵する戦闘範囲を描く。 */
-export function drawUnitRanges(ctx: CanvasRenderingContext2D, view: View, pos: Vec, engaged = false): void {
-  const c = view.toScreen(pos);
+export function drawBattleRipple(ctx: CanvasRenderingContext2D, view: View, ripple: BattleRipple): void {
+  const c = view.toScreen(ripple.center);
+  const progress = ripple.radius / view.cfg.battleRippleRadius;
   ctx.save();
+  ctx.globalAlpha = 0.85 - 0.5 * progress;
+  ctx.strokeStyle = ALERT_COLOR;
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(c.x, c.y, view.cfg.allyCollisionDistance * VIEW.scale, 0, Math.PI * 2);
-  ctx.strokeStyle = MOVEMENT_RANGE_COLOR;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(c.x, c.y, (view.cfg.unitDiameter / 2) * VIEW.scale, 0, Math.PI * 2);
-  ctx.strokeStyle = engaged ? '#333' : 'rgba(40, 50, 64, 0.26)';
-  ctx.lineWidth = engaged ? 2 : 1;
-  if (engaged) ctx.setLineDash([3, 3]);
+  ctx.arc(c.x, c.y, ripple.radius * VIEW.scale, 0, Math.PI * 2);
   ctx.stroke();
   ctx.restore();
 }
 
-/** 矢印（部隊の配置位置 → 点列）。基準点から最初の点までは点線 */
-export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec, path: Vec[], color: string): void {
-  if (path.length === 0) return;
-  const pts = path.map((p) => view.toScreen(p));
-  const s = view.toScreen(start);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
-  ctx.setLineDash([4, 4]);
+export function drawBattleAlert(ctx: CanvasRenderingContext2D, view: View, pos: Vec): void {
+  const c = view.toScreen(pos);
+  const radius = 7;
+  const offset = (view.cfg.allyCollisionDistance / 2) * VIEW.scale + 1;
+  const y = c.y - offset >= radius ? c.y - offset : c.y + offset;
+  ctx.save();
   ctx.beginPath();
-  ctx.moveTo(s.x, s.y);
-  ctx.lineTo(pts[0].x, pts[0].y);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (const p of pts.slice(1)) ctx.lineTo(p.x, p.y);
-  ctx.stroke();
-  // 矢じり
-  const end = pts[pts.length - 1];
-  const prev = pts.length >= 2 ? pts[pts.length - 2] : s;
-  const ang = Math.atan2(end.y - prev.y, end.x - prev.x);
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(end.x, end.y);
-  ctx.lineTo(end.x - 14 * Math.cos(ang - 0.4), end.y - 14 * Math.sin(ang - 0.4));
-  ctx.lineTo(end.x - 14 * Math.cos(ang + 0.4), end.y - 14 * Math.sin(ang + 0.4));
-  ctx.closePath();
+  ctx.arc(c.x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = ALERT_COLOR;
   ctx.fill();
-  ctx.lineWidth = 1;
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('!', c.x, y);
+  ctx.restore();
 }
 
-export const LEGEND_HTML =
-  '<span style="color:#2f6fd6">●</span>プレイヤー　<span style="color:#d0413b">●</span>敵　' +
-  '部隊枠の色＝兵種（<span style="color:#c9a000">槍</span>／<span style="color:#3fb26b">騎馬</span>／<span style="color:#a374e0">弓</span>）　' +
-  `<span style="color:${MOVEMENT_RANGE_COLOR}">青緑の円</span>＝味方の部隊中心が入れない範囲　` +
-  '灰色の円＝戦闘範囲、黒い点線＝交戦中';
+/** 部隊の索敵・味方の進入制限・戦闘の範囲を描く。 */
+export function drawUnitRanges(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  pos: Vec,
+  visibility: FieldLineVisibility,
+  engaged = false,
+): void {
+  const c = view.toScreen(pos);
+  function circle(radius: number, color: string, dash: number[] = [], width = 1): void {
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, radius * VIEW.scale, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.setLineDash(dash);
+    ctx.stroke();
+  }
+
+  ctx.save();
+  if (visibility.sight) circle(view.cfg.sightRadius, SIGHT_RANGE_COLOR, [2, 4]);
+  if (visibility.movement) circle(view.cfg.allyCollisionDistance, MOVEMENT_RANGE_COLOR);
+  if (visibility.combat) {
+    if (engaged) circle(view.cfg.unitDiameter / 2, '#333', [3, 3], 2);
+    else circle(view.cfg.unitDiameter / 2, 'rgba(40, 50, 64, 0.26)');
+  }
+  ctx.restore();
+}
+
+/** 部隊の配置位置から各経由点をたどる矢印。 */
+export function drawArrow(ctx: CanvasRenderingContext2D, view: View, start: Vec, path: Vec[], color: string, widthScale = 1): void {
+  if (path.length === 0) return;
+  const origin = view.toScreen(start);
+  const points = [origin];
+  for (const point of path) {
+    const next = view.toScreen(point);
+    const previous = points[points.length - 1];
+    const distance = Math.hypot(next.x - previous.x, next.y - previous.y);
+    if (distance >= 0.01) points.push(next);
+  }
+  if (points.length < 2) return;
+
+  const end = points[points.length - 1];
+  const previous = points[points.length - 2];
+  const dx = end.x - previous.x, dy = end.y - previous.y;
+  const length = Math.hypot(dx, dy);
+  const headDepth = Math.min(1, length / 24);
+  const stem = new Path2D();
+  stem.moveTo(origin.x, origin.y);
+  for (const point of points.slice(1, -1)) stem.lineTo(point.x, point.y);
+  // 矢じりの内側まで軸を伸ばし、両者の塗りをつなげる。
+  stem.lineTo(end.x - dx * (16 * headDepth / length), end.y - dy * (16 * headDepth / length));
+
+  const rgb = Number.parseInt(color.slice(1), 16);
+  const tint = [16, 8, 0].map((shift) => Math.round(255 * 0.83 + ((rgb >> shift) & 255) * 0.17));
+  const paint = (paintColor: string, width: number, tip: number, base: number, halfHeight: number) => {
+    ctx.strokeStyle = ctx.fillStyle = paintColor;
+    ctx.lineWidth = width * widthScale;
+    ctx.stroke(stem);
+    ctx.beginPath();
+    ctx.arc(origin.x, origin.y, ctx.lineWidth / 2, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.save();
+    ctx.translate(end.x, end.y);
+    ctx.rotate(Math.atan2(dy, dx));
+    ctx.scale(headDepth, widthScale);
+    ctx.beginPath();
+    ctx.moveTo(tip, 0);
+    ctx.lineTo(base, -halfHeight);
+    ctx.lineTo(base, halfHeight);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  };
+
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'butt';
+  paint(color, 11, 0, -20, 11);
+  paint(`rgb(${tint.join(', ')})`, 7, -4, -18, 7.6);
+  ctx.restore();
+}
+
+export function fieldLegend(cfg: GameConfig): string {
+  return '<span style="color:#2f6fd6">●</span>プレイヤー　<span style="color:#d0413b">●</span>敵　' +
+    '部隊枠の色＝兵種（<span style="color:#c9a000">槍</span>／<span style="color:#3fb26b">騎馬</span>／<span style="color:#a374e0">弓</span>）　' +
+    `<span style="color:${SIGHT_RANGE_COLOR}">紫の点線</span>＝索敵範囲（中心から${cfg.sightRadius}マス）　` +
+    `<span style="color:${MOVEMENT_RANGE_COLOR}">青緑の円</span>＝味方の部隊中心が入れない範囲　` +
+    '灰色の円＝戦闘範囲、黒い点線＝交戦中';
+}

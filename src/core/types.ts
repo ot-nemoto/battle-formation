@@ -8,6 +8,24 @@ export interface Vec {
   y: number;
 }
 
+export interface MarchWaypoint extends Vec {
+  id?: string;
+  name?: string;
+  wait?: number;
+  next?: MarchStart;
+}
+
+export type MarchSignal = ({ kind: 'contact' } | { kind: 'arrival'; waypointId: string }) & {
+  allyId: string;
+  fallback?: number;
+};
+export type MarchStart = { kind: 'time'; seconds: number } | MarchSignal;
+export type MarchWait =
+  | { kind: 'departure' | 'waypoint'; remaining: number }
+  | (Pick<MarchSignal, 'allyId'> & (
+    { kind: 'contact' } | { kind: 'arrival'; waypointId: string }
+  ) & { fallbackRemaining?: number });
+
 /** 部隊の初期設定 */
 export interface UnitSetup {
   id: string;
@@ -15,7 +33,8 @@ export interface UnitSetup {
   /** 初期位置（部隊の円の中心） */
   pos: Vec;
   /** 部隊がたどる点列。空なら待機 */
-  path: Vec[];
+  path: MarchWaypoint[];
+  marchStart?: MarchStart;
   reaction: Reaction;
 }
 
@@ -42,11 +61,19 @@ export interface UnitSnapshot {
   heading: number;
   strength: number;
   engaged: boolean;
+  alerted: boolean;
+  marchWait?: MarchWait;
+}
+
+export interface BattleRipple {
+  center: Vec;
+  radius: number;
 }
 
 export interface Frame {
   time: number;
   units: UnitSnapshot[];
+  ripples: BattleRipple[];
 }
 
 export interface BattleResult {

@@ -3,9 +3,13 @@ import { add, dist, initialHeading, len, maxFractionOutsideCircle, scale, stepTo
 import type {
   ArmySetup,
   BattleResult,
+  BattleRipple,
   BattleSetup,
   EndReason,
   Frame,
+  MarchStart,
+  MarchWait,
+  MarchWaypoint,
   Reaction,
   Side,
   UnitType,
@@ -31,7 +35,7 @@ export function matchupMultiplier(attacker: UnitType, defender: UnitType, cfg: G
 export type BattleEvent =
   | { time: number; kind: 'contact'; a: string; b: string }
   | { time: number; kind: 'destroyed'; unit: string }
-  | { time: number; kind: 'reactStart'; unit: string; target: string; reaction: Reaction }
+  | { time: number; kind: 'reactStart'; unit: string; target: string; reaction: Reaction; source?: 'ripple' }
   | { time: number; kind: 'reactEnd'; unit: string; target: string; why: 'destroyed' | 'lost' }
   | { time: number; kind: 'goal'; unit: string };
 
@@ -43,18 +47,37 @@ interface UnitState {
   heading: number;
   strength: number;
   alive: boolean;
-  path: Vec[];
+  destroyedAt?: number;
+  alertUntil: number;
+  warnings: Map<UnitState, number>;
+  path: MarchWaypoint[];
+  marchStart?: MarchStart;
+  resumeAt: number;
   /** 次に向かう矢印の点の番号（path.length なら矢印を消化済み＝待機） */
   pathIdx: number;
   reaction: Reaction;
   target: UnitState | null;
+  targetFromRipple: boolean;
   detour: { blocker: UnitState; direction: 1 | -1 } | null;
+}
+
+interface RippleSignal {
+  center: Vec;
+  startedAt: number;
+  enemies: Record<Side, UnitState>;
+  notified: Set<UnitState>;
 }
 
 interface Move {
   unit: UnitState;
   delta: Vec;
   remaining: number;
+}
+
+interface MovementSegment {
+  start: Vec;
+  delta: Vec;
+  distance: number;
 }
 
 export interface SimulationState {
@@ -76,6 +99,11 @@ export class Simulation {
   result: Omit<BattleResult, 'frames'> | null = null;
   /** 接敵の開始ステップ（キー：両部隊の内部ID） */
   private contactStart = new Map<string, number>();
+  private readonly contacted = new Set<string>();
+  private readonly waypointArrivals = new Map<string, Map<string, number>>();
+  private readonly arrivalTargets = new Map<string, Set<string>>();
+  private ripples: RippleSignal[] = [];
+  private readonly stepMovement = new Map<UnitState, MovementSegment[]>();
   private readonly goals: Record<Side, Vec>;
 
   constructor(setup: BattleSetup, cfg: GameConfig = makeConfig()) {
@@ -86,6 +114,16 @@ export class Simulation {
     };
     this.addArmy(setup.player, 'player');
     this.addArmy(setup.enemy, 'enemy');
+    for (const unit of this.units) {
+      if (!unit.path.length) continue;
+      for (const condition of [unit.marchStart, ...unit.path.slice(0, -1).map((point) => point.next)]) {
+        if (condition?.kind !== 'arrival') continue;
+        const ally = qualify(unit.side, condition.allyId);
+        let targets = this.arrivalTargets.get(ally);
+        if (!targets) this.arrivalTargets.set(ally, targets = new Set());
+        targets.add(condition.waypointId);
+      }
+    }
     this.recordFrame();
   }
 
@@ -105,10 +143,15 @@ export class Simulation {
         heading: initialHeading(unit.pos, unit.path, side),
         strength: this.cfg.unitStrength,
         alive: true,
+        alertUntil: 0,
+        warnings: new Map(),
         path: unit.path.map((point) => ({ ...point })),
+        marchStart: unit.marchStart && { ...unit.marchStart },
+        resumeAt: 0,
         pathIdx: 0,
         reaction: unit.reaction,
         target: null,
+        targetFromRipple: false,
         detour: null,
       });
     }
@@ -129,6 +172,7 @@ export class Simulation {
   /** 1 ステップ進める */
   step(): void {
     if (this.finished) return;
+    this.stepMovement.clear();
     const cfg = this.cfg;
     const dt = cfg.dt;
     const t = this.time;
@@ -144,7 +188,17 @@ export class Simulation {
         liveKeys.add(key);
         if (!this.contactStart.has(key)) {
           this.contactStart.set(key, this.steps);
+          this.contacted.add(u.id);
+          this.contacted.add(e.id);
           this.events.push({ time: t, kind: 'contact', a: u.id, b: e.id });
+          if (cfg.battleRippleRadius > EPS && cfg.battleRippleSpeed > EPS) {
+            this.ripples.push({
+              center: scale(add(u.pos, e.pos), 0.5),
+              startedAt: t,
+              enemies: { player: e, enemy: u },
+              notified: new Set(),
+            });
+          }
         }
       }
     }
@@ -167,6 +221,7 @@ export class Simulation {
       if (u.strength <= EPS) {
         u.strength = 0;
         u.alive = false;
+        u.destroyedAt = t + dt;
         this.events.push({ time: t + dt, kind: 'destroyed', unit: u.id });
       }
     }
@@ -244,33 +299,59 @@ export class Simulation {
     return this.contactStart.get(key) ?? Number.MAX_SAFE_INTEGER;
   }
 
-  private updateReaction(u: UnitState, t: number): void {
+  private updateReaction(u: UnitState, t: number, checkRipples = true): void {
     const sight = this.cfg.sightRadius + EPS;
-    if (u.target) {
-      const target = u.target;
-      const why = !target.alive ? 'destroyed' : dist(u.pos, target.pos) > sight ? 'lost' : null;
-      if (why === null) return;
-      this.events.push({ time: t, kind: 'reactEnd', unit: u.id, target: target.id, why });
-      u.target = null;
-      u.detour = null;
-    }
+    const previous = u.target;
+    if (previous?.alive && dist(u.pos, previous.pos) <= sight) return;
+    const routeHasPriority = u.targetFromRipple && Boolean(this.nextPathPoint(u, t));
+    if (previous?.alive && u.targetFromRipple && u.reaction === 'advance' && !routeHasPriority) return;
 
     // 同距離なら処理順が先の敵を選ぶ
+    let target: UnitState | null = null;
     let bestDistance = Infinity;
     for (const enemy of this.units) {
       if (!enemy.alive || enemy.side === u.side) continue;
       const distance = dist(u.pos, enemy.pos);
       if (distance <= sight && distance < bestDistance) {
-        u.target = enemy;
+        target = enemy;
         bestDistance = distance;
       }
     }
-    if (u.target) {
-      this.events.push({ time: t, kind: 'reactStart', unit: u.id, target: u.target.id, reaction: u.reaction });
+
+    let fromRipple = false;
+    if (checkRipples && !target && u.warnings.size > 0 && !this.nextPathPoint(u, t)) {
+      if (u.targetFromRipple && previous?.alive && (u.warnings.get(previous) ?? 0) > t + EPS) {
+        target = previous;
+      } else {
+        for (const [enemy, until] of u.warnings) {
+          if (!enemy.alive || until <= t + EPS) continue;
+          const distance = dist(u.pos, enemy.pos);
+          if (distance < bestDistance) {
+            target = enemy;
+            bestDistance = distance;
+          }
+        }
+      }
+      fromRipple = target !== null;
+    }
+
+    u.targetFromRipple = fromRipple;
+    if (target === previous) return;
+    if (previous) {
+      const why = previous.alive ? 'lost' : 'destroyed';
+      this.events.push({ time: t, kind: 'reactEnd', unit: u.id, target: previous.id, why });
+    }
+    u.target = target;
+    u.detour = null;
+    if (target) {
+      this.events.push({
+        time: t, kind: 'reactStart', unit: u.id, target: target.id, reaction: u.reaction,
+        ...(fromRipple && { source: 'ripple' }),
+      });
     }
   }
 
-  private movement(u: UnitState, step: number): Vec | null {
+  private movement(u: UnitState, step: number, time: number): Vec | null {
     if (u.target) {
       if (u.reaction === 'hold') return null;
       const delta = sub(u.target.pos, u.pos);
@@ -281,12 +362,49 @@ export class Simulation {
       return gap > EPS ? scale(delta, Math.min(step, gap) / distance) : null;
     }
 
-    const point = this.nextPathPoint(u);
+    const point = this.nextPathPoint(u, time);
     return point ? sub(stepToward(u.pos, point, step), u.pos) : null;
   }
 
-  private nextPathPoint(u: UnitState): Vec | undefined {
-    while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) u.pathIdx++;
+  private marchWait(u: UnitState, time: number): MarchWait | undefined {
+    if (u.pathIdx >= u.path.length) return undefined;
+    const departure = this.conditionWait(u, u.marchStart, time, 'departure');
+    if (departure) return departure;
+    if (time + EPS < u.resumeAt) return { kind: 'waypoint', remaining: u.resumeAt - time };
+    return this.conditionWait(u, u.path[u.pathIdx - 1]?.next, time, 'waypoint');
+  }
+
+  private conditionWait(u: UnitState, condition: MarchStart | undefined, time: number, stage: 'departure' | 'waypoint'): MarchWait | undefined {
+    if (!condition) return undefined;
+    if (condition.kind === 'time') {
+      return time + EPS < condition.seconds ? { kind: stage, remaining: condition.seconds - time } : undefined;
+    }
+    const allyId = qualify(u.side, condition.allyId);
+    const arrival = condition.kind === 'arrival' ? this.waypointArrivals.get(allyId)?.get(condition.waypointId) : undefined;
+    const released = condition.kind === 'contact'
+      ? this.contacted.has(allyId)
+      : arrival !== undefined && arrival <= time + EPS;
+    if (released || (condition.fallback !== undefined && time + EPS >= condition.fallback)) return undefined;
+    const fallbackRemaining = condition.fallback === undefined ? undefined : condition.fallback - time;
+    return condition.kind === 'contact'
+      ? { kind: 'contact', allyId, fallbackRemaining }
+      : { kind: 'arrival', allyId, waypointId: condition.waypointId, fallbackRemaining };
+  }
+
+  private nextPathPoint(u: UnitState, time: number, conditionsAt = time): Vec | undefined {
+    if (this.marchWait(u, conditionsAt)) return undefined;
+    while (u.pathIdx < u.path.length && dist(u.pos, u.path[u.pathIdx]) <= EPS) {
+      const point = u.path[u.pathIdx++];
+      if (point.id) {
+        let reached = this.waypointArrivals.get(u.id);
+        if (!reached) this.waypointArrivals.set(u.id, reached = new Map());
+        // 現在地と同じ頂点も、全隊が確認できる次のステップから合図にする。
+        if (!reached.has(point.id)) reached.set(point.id, Math.max(time, (this.steps + 1) * this.cfg.dt));
+      }
+      const wait = point.wait ?? 0;
+      u.resumeAt = wait > EPS ? time + wait : 0;
+      if (this.marchWait(u, conditionsAt)) return undefined;
+    }
     return u.path[u.pathIdx];
   }
 
@@ -314,7 +432,7 @@ export class Simulation {
     let moves: Move[] = [];
     for (const unit of order) {
       if (this.engagedEnemies(unit).length > 0) continue;
-      const delta = this.movement(unit, step);
+      const delta = this.movement(unit, step, this.time);
       if (delta) moves.push({ unit, delta, remaining: step });
     }
 
@@ -330,15 +448,17 @@ export class Simulation {
           continue;
         }
         const waypoint = unit.pathIdx;
-        if (!unit.target) this.nextPathPoint(unit);
+        // 到着時刻を記録し、次の区間へ進めるかはステップ開始時の条件で判定する。
+        if (!unit.target) this.nextPathPoint(unit, endTime, this.time);
         const reachedWaypoint = unit.pathIdx !== waypoint;
         if (reachedWaypoint) blocked.delete(unit);
         if (remaining <= EPS || this.engagedEnemies(unit).length > 0) continue;
         if (reachedWaypoint) {
-          this.updateReaction(unit, endTime);
+          // 狼煙はこのステップの移動を記録した後、次の反応判定でまとめて確認する。
+          this.updateReaction(unit, endTime, false);
           if (unit.target) continue;
         }
-        const delta = this.movement(unit, remaining);
+        const delta = this.movement(unit, remaining, this.time);
         if (delta) {
           next.push({ unit, delta, remaining });
           continues ||= reachedWaypoint;
@@ -351,7 +471,7 @@ export class Simulation {
     // 前の部隊が経由点を越えた後も直進できない場合にだけ回り込む。
     for (const move of blocked.values()) {
       this.detourAroundAlly(move);
-      if (!move.unit.target) this.nextPathPoint(move.unit);
+      if (!move.unit.target) this.nextPathPoint(move.unit, endTime, this.time);
       if (this.atGoal(move.unit)) arrived.add(move.unit);
     }
     return arrived;
@@ -409,8 +529,13 @@ export class Simulation {
 
     if (!unit.target && dist(destination, blocker.pos) < clearance - EPS) {
       // 味方に重なる途中の点は飛ばす。終点がふさがれた場合は空くまで待つ。
-      let next = unit.pathIdx + 1;
-      while (next < unit.path.length && dist(unit.path[next], blocker.pos) < clearance - EPS) next++;
+      const arrivalTargets = this.arrivalTargets.get(unit.id);
+      let next = unit.pathIdx;
+      while (next < unit.path.length && dist(unit.path[next], blocker.pos) < clearance - EPS) {
+        const point = unit.path[next];
+        if ((point.id && arrivalTargets?.has(point.id)) || point.next || (point.wait ?? 0) > EPS) return;
+        next++;
+      }
       if (next === unit.path.length) return;
       unit.pathIdx = next;
       destination = unit.path[next];
@@ -471,8 +596,51 @@ export class Simulation {
   }
 
   private moveUnit(unit: UnitState, delta: Vec): void {
+    const distance = len(delta);
+    if (distance > EPS) {
+      if (this.ripples.length > 0) {
+        const segment = { start: unit.pos, delta, distance };
+        const path = this.stepMovement.get(unit);
+        if (path) path.push(segment);
+        else this.stepMovement.set(unit, [segment]);
+      }
+      unit.heading = Math.atan2(delta.y, delta.x);
+    }
     unit.pos = add(unit.pos, delta);
-    if (len(delta) > EPS) unit.heading = Math.atan2(delta.y, delta.x);
+  }
+
+  private rippleArrivalTime(unit: UnitState, signal: RippleSignal, from: number, to: number): number | undefined {
+    const spread = this.cfg.battleRippleSpeed;
+    let time = from;
+    for (const { start, delta, distance } of this.stepMovement.get(unit) ?? []) {
+      const duration = distance / this.cfg.speed;
+      const interval = Math.min(duration, to - time);
+      const offset = sub(start, signal.center);
+      const velocity = scale(delta, 1 / duration);
+      const radius = (time - signal.startedAt) * spread + EPS;
+      // 部隊と波紋中心の距離の二乗から半径の二乗を引いた式の最小値を調べる。
+      const quadratic = this.cfg.speed ** 2 - spread ** 2;
+      const linear = 2 * (offset.x * velocity.x + offset.y * velocity.y - radius * spread);
+      const constant = offset.x ** 2 + offset.y ** 2 - radius ** 2;
+      const gap = (elapsed: number) => (quadratic * elapsed + linear) * elapsed + constant;
+      if (constant <= 0) return time;
+      const closest = quadratic > 0 ? Math.min(interval, Math.max(0, -linear / (2 * quadratic))) : interval;
+      if (gap(closest) <= 0) {
+        // この区間で最初に波紋に入る時刻を絞る。
+        let lower = 0;
+        let upper = closest;
+        for (let i = 0; i < 48 && upper - lower > EPS; i++) {
+          const middle = (lower + upper) / 2;
+          if (gap(middle) <= 0) upper = middle;
+          else lower = middle;
+        }
+        return time + upper;
+      }
+      time += duration;
+      if (time >= to) return undefined;
+    }
+    const arrival = signal.startedAt + (dist(unit.pos, signal.center) - EPS) / spread;
+    return arrival <= to ? Math.max(time, arrival) : undefined;
   }
 
   private remaining(): Record<Side, number> {
@@ -481,12 +649,44 @@ export class Simulation {
     return r;
   }
 
+  private updateRipples(units: UnitState[], time: number): BattleRipple[] {
+    const { battleRippleRadius: maxRadius, battleRippleSpeed: speed, battleAlertDuration: duration } = this.cfg;
+    const frames: BattleRipple[] = [];
+    const previous = this.frames.at(-1);
+    this.ripples = this.ripples.filter((signal) => {
+      const expiresAt = signal.startedAt + maxRadius / speed;
+      const sampleTime = Math.min(time, expiresAt);
+      const radius = Math.min(maxRadius, (sampleTime - signal.startedAt) * speed);
+      const startTime = previous?.time ?? time;
+      for (const unit of units) {
+        if (signal.notified.has(unit)) continue;
+        const enemy = signal.enemies[unit.side];
+        if (enemy.destroyedAt !== undefined && enemy.destroyedAt <= startTime + EPS) continue;
+        const arrival = this.rippleArrivalTime(unit, signal, startTime, sampleTime);
+        if (arrival === undefined || (enemy.destroyedAt !== undefined && enemy.destroyedAt <= arrival + EPS)) continue;
+        signal.notified.add(unit);
+        const until = arrival + duration;
+        unit.alertUntil = Math.max(unit.alertUntil, until);
+        if (enemy.alive) unit.warnings.set(enemy, Math.max(unit.warnings.get(enemy) ?? 0, until));
+      }
+      frames.push({ center: signal.center, radius });
+      // 最大半径に達したステップを処理してから消す。
+      return sampleTime < expiresAt;
+    });
+    return frames;
+  }
+
   private recordFrame(): void {
+    const time = this.time;
+    const units = this.alive();
+    const ripples = this.updateRipples(units, time);
     this.frames.push({
-      time: this.time,
-      units: this.units
-        .filter((u) => u.alive)
-        .map((u) => ({
+      time,
+      ripples,
+      units: units.map((u) => {
+        const engaged = this.engagedEnemies(u).length > 0;
+        const marchWait = !engaged && (!u.target || u.reaction === 'hold') ? this.marchWait(u, time) : undefined;
+        return {
           id: u.id,
           side: u.side,
           type: u.type,
@@ -494,8 +694,11 @@ export class Simulation {
           y: u.pos.y,
           heading: u.heading,
           strength: u.strength,
-          engaged: this.engagedEnemies(u).length > 0,
-        })),
+          engaged,
+          alerted: u.alertUntil > time + EPS,
+          ...(marchWait && { marchWait }),
+        };
+      }),
     });
   }
 

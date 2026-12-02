@@ -1,6 +1,6 @@
 import { EPS, type GameConfig } from './config';
 import { dist } from './geometry';
-import type { ArmySetup, Side } from './types';
+import type { ArmySetup, MarchStart, Side } from './types';
 
 /** 配置可能範囲（y の下限・上限） */
 export function deployRange(side: Side, cfg: GameConfig): { yMin: number; yMax: number } {
@@ -20,6 +20,19 @@ export function validateArmy(army: ArmySetup, side: Side, cfg: GameConfig): stri
     const { x, y } = u.pos;
     if (x < -EPS || x > cfg.fieldSize + EPS || y < yMin - EPS || y > yMax + EPS) {
       errors.push(`配置範囲外: ${u.id} (${x}, ${y})`);
+    }
+    const validCondition = (condition: MarchStart | undefined): boolean => {
+      if (!condition) return true;
+      if (condition.kind === 'time') return Number.isFinite(condition.seconds) && condition.seconds >= 0;
+      return condition.allyId !== u.id && army.units.some((ally) => ally.id === condition.allyId)
+        && (condition.kind !== 'arrival' || Boolean(condition.waypointId))
+        && (condition.fallback === undefined || (Number.isFinite(condition.fallback) && condition.fallback >= 0));
+    };
+    if (!validCondition(u.marchStart) || u.path.some((point) => !validCondition(point.next))) {
+      errors.push(`進軍条件は他の味方部隊または0秒以上の時間を指定: ${u.id}`);
+    }
+    if (u.path.some((point) => point.wait !== undefined && (!Number.isFinite(point.wait) || point.wait < 0))) {
+      errors.push(`経由点の待機時間は0秒以上で指定: ${u.id}`);
     }
   }
   for (let i = 0; i < army.units.length; i++) {
