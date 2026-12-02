@@ -563,6 +563,39 @@ describe('進軍のタイミング', () => {
     },
   );
 
+  it.each([2, 2.5])('初期位置の到着合図を期限0秒に含める（分岐地点のy=%s）', (branchY) => {
+    const player = soloArmy([
+      { id: 'march', type: 'spear', pos: { x: 1, y: 2 }, path: [
+        { x: 1, y: branchY, next: { kind: 'arrival', allyId: 'relay', waypointId: 'A', fallback: 0, alternate: { x: 0.5, y: 2.25 } } },
+        { x: 1, y: 3 },
+      ] },
+      { id: 'relay', type: 'spear', pos: { x: 5, y: 2 }, path: [{ x: 5, y: 2, id: 'A' }] },
+    ]);
+    const enemy = soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 } }]);
+    for (const units of [player.units, [...player.units].reverse()]) {
+      const result = runBattle({ player: { units }, enemy }, makeConfig({ speed: 1, timeLimit: 2 }));
+      expect(result.marchEvents.filter((event) => event.kind === 'branch')).toMatchObject([{ choice: 'signal', deadline: 0 }]);
+      expect(result.frames.at(-1)?.units.find((unit) => unit.id === 'P:march')).toMatchObject({ x: 1 });
+    }
+  });
+
+  it('代替終点に通常経路の到着合図を引き継がない', () => {
+    const alternate = { x: 0.5, y: 2, id: 'C' };
+    const result = runBattle({
+      player: soloArmy([
+        { id: 'march', type: 'spear', pos: { x: 1, y: 2 }, path: [
+          { x: 1, y: 2, next: { kind: 'contact', allyId: 'watch', fallback: 0, alternate } },
+          { x: 1, y: 4, id: 'C' },
+        ] },
+        { id: 'watch', type: 'spear', pos: { x: 6, y: 2 }, path: [{ x: 6, y: 4 }],
+          marchStart: { kind: 'arrival', allyId: 'march', waypointId: 'C' } },
+      ]),
+      enemy: soloArmy([{ id: 'enemy', type: 'spear', pos: { x: 9, y: 9 } }]),
+    }, makeConfig({ speed: 1, timeLimit: 2 }));
+    expect(result.marchEvents).toContainEqual(expect.objectContaining({ unit: 'P:march', kind: 'arrive', alternate: true }));
+    expect(result.frames.at(-1)?.units[1]).toMatchObject({ y: 2, marchWait: { kind: 'arrival', waypointId: 'C' } });
+  });
+
   it('フレームより短い到着後の待機と、それに続く開戦時刻待ちを別々に記録する', () => {
     const result = runBattle({
       player: soloArmy([{

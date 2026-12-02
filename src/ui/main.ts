@@ -771,7 +771,7 @@ function showSetup(): void {
       ctx.setLineDash([]);
     }
     const placing = mode.kind === 'draw' && mode.placing;
-    hint.textContent = pickingAlternate ? '代わりの行き先をタップします。'
+    hint.textContent = pickingAlternate ? '分岐元から離れた地点をタップします。'
       : pickingArrival
       ? '合図にしたい味方の丸印をタップします。'
       : placing
@@ -929,8 +929,10 @@ function showSetup(): void {
   function chooseAlternate(p: Vec): void {
     const unit = editingUnit();
     const condition = unit && getCondition(unit);
-    if (!unit || !condition || condition.kind === 'time') return;
-    setCondition(unit, { ...condition, fallback: condition.fallback ?? 10, alternate: clampField(p) });
+    if (!unit || !condition || condition.kind === 'time' || activeVertex === undefined) return;
+    const alternate = routeDestination(unit.path[activeVertex], p);
+    if (!alternate) return;
+    setCondition(unit, { ...condition, fallback: condition.fallback ?? 10, alternate });
     pickingAlternate = false;
     commit();
   }
