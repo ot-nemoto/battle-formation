@@ -569,6 +569,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
     const enemyUnits = enemyPreset().army.units;
     const inspectedEnemy = activeTab === 'enemy' ? enemySelection(enemyUnits) : undefined;
     const editing = editingUnit();
+    const choosingArrival = activeTab === 'orders' && pickingArrival;
     const waypoint = drag?.kind === 'waypoint' ? drag : undefined;
     const segment = drag?.kind === 'segment' ? drag : undefined;
     const editingPath = editing && [...editing.path];
@@ -587,7 +588,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
       if (inspectedEnemy) drawArrow(ctx, view, inspectedEnemy.pos, inspectedEnemy.path, INSPECTED_ENEMY_ROUTE_COLOR, 1.45);
     }
     for (const u of plan.army.units) {
-      if (fieldLines.route || u === editing || pickingArrival) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
+      if (fieldLines.route || u === editing || choosingArrival) drawArrow(ctx, view, u.pos, pathFor(u), orderColor(u.id));
     }
     if (fieldLines.enemyRoute && inspectedEnemy) {
       ctx.save();
@@ -609,7 +610,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
       }
       ctx.restore();
     }
-    if (editing && editingPath && mode.kind === 'draw' && !mode.placing && !pickingArrival && !segment?.point) {
+    if (editing && editingPath && mode.kind === 'draw' && !mode.placing && !choosingArrival && !segment?.point) {
       const index = activeVertex ?? -1;
       const to = editingPath[index + 1];
       if (to) {
@@ -627,7 +628,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
       }
     }
     if (draft?.end) drawArrow(ctx, view, draft.anchor, [draft.end], '#333333');
-    const pending = insertion && !pickingArrival && !drag ? insertion : undefined;
+    const pending = insertion && !choosingArrival && !drag ? insertion : undefined;
     if (pending) {
       const point = view.toScreen(pending.point);
       ctx.save();
@@ -679,7 +680,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
       ctx.restore();
     }
     const linked = editing && getCondition(editing);
-    if (linked?.kind === 'arrival' && !pickingArrival) {
+    if (linked?.kind === 'arrival' && !choosingArrival) {
       const ally = plan.army.units.find((unit) => unit.id === linked.allyId);
       const index = ally?.path.findIndex((point) => point.id === linked.waypointId) ?? -1;
       if (ally && index >= 0) {
@@ -696,7 +697,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
         ctx.restore();
       }
     }
-    if (pickingArrival) {
+    if (choosingArrival) {
       ctx.save();
       ctx.font = 'bold 11px sans-serif';
       ctx.lineWidth = 2;
@@ -724,13 +725,16 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
       ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y));
       ctx.setLineDash([]);
     }
-    const placing = mode.kind === 'draw' && mode.placing;
-    hint.textContent = pickingArrival
+    const placing = activeTab === 'orders' && mode.kind === 'draw' && mode.placing;
+    const editingHint = activeTab === 'orders'
+      ? '線をタップすると区間を選択、ドラッグすると頂点を追加。丸印はドラッグで移動、ダブルクリック・ダブルタップで削除。'
+      : '部隊指示タブに戻ると経路の編集を再開できます。';
+    hint.textContent = choosingArrival
       ? '合図にしたい味方の丸印をタップします。'
       : placing
       ? '線の行き先をタップするか、ドラッグして指定します。'
       : editing
-        ? '線をタップすると区間を選択、ドラッグすると頂点を追加。丸印はドラッグで移動、ダブルクリック・ダブルタップで削除。'
+        ? editingHint
         : '味方はドラッグで配置を移動。敵部隊やピンクの矢印をタップすると進軍経路を確認できます。';
   }
 
@@ -872,13 +876,17 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
   canvas.addEventListener('pointerdown', (ev) => {
     if (!ev.isPrimary || ev.button !== 0) return;
     canvas.setPointerCapture(ev.pointerId);
+    const p = fieldPoint(ev);
+    const editing = editingUnit();
+    if (editing && activeTab !== 'orders') {
+      drag = { kind: 'board', from: p, moved: false };
+      return;
+    }
     if (pickingArrival) {
       lastVertexTap = undefined;
       arrivalPointerId = ev.pointerId;
       return;
     }
-    const p = fieldPoint(ev);
-    const editing = editingUnit();
     if (editing && mode.kind === 'draw' && mode.placing) {
       lastVertexTap = undefined;
       drag = { kind: 'draw', anchor: editing.path.at(-1) ?? editing.pos };
@@ -954,7 +962,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
   canvas.addEventListener('pointerup', (ev) => {
     if (!ev.isPrimary) return;
     const p = fieldPoint(ev);
-    if (pickingArrival) {
+    if (pickingArrival && activeTab === 'orders') {
       if (ev.button === 0 && arrivalPointerId === ev.pointerId) {
         arrivalPointerId = undefined;
         pickArrival(p);
@@ -981,10 +989,14 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
       }
     } else if (drag.kind === 'board' && !drag.moved && dist(drag.from, p) <= fieldDistance(5)) {
       const unit = unitAt(p);
-      const enemy = enemyAt(p) ?? enemyRouteUnitAt(p);
+      const pausedEditor = activeTab !== 'orders' ? editingUnit() : undefined;
+      const enemyUnit = enemyAt(p);
+      const route = pausedEditor && routeForGesture(p, unit, enemyUnit, pausedEditor);
+      const enemy = enemyUnit ?? enemyRouteUnitAt(p, route?.gap);
       if (unit) selectUnit(unit);
       else if (enemy) selectEnemy(enemy);
-      else exitRouteEditor();
+      else if (route) selectSegment(route);
+      else if (!pausedEditor) exitRouteEditor();
     } else if (drag.kind === 'segment') {
       if (drag.point || dist(drag.from, p) > fieldDistance(5)) {
         const point = clampField(add(drag.hit.point, sub(p, drag.from)));
@@ -1086,8 +1098,11 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
 
   function switchTab(tab: SetupTab): void {
     activeTab = tab;
-    if (tab !== 'orders') drag = null;
-    if (tab === 'enemy') exitRouteEditor();
+    lastVertexTap = undefined;
+    if (tab !== 'orders') {
+      drag = null;
+      arrivalPointerId = undefined;
+    }
     renderPanel();
     draw();
     panel.querySelector<HTMLButtonElement>(`#tab-${tab}`)?.focus({ preventScroll: true });
