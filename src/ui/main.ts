@@ -109,7 +109,7 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
   app.innerHTML = `
     <h1>自動配置戦略ゲーム（試作）— 設定</h1>
     ${RULES_LINK}
-    <div class="layout setup-layout" id="route-editor">
+    <div class="layout setup-layout">
       <div class="game-board" style="width:${view.size}px">
         ${fieldLineControls()}
         <canvas id="field"></canvas>
@@ -172,7 +172,6 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
   }
   const unitControls = document.getElementById('unit-controls')!;
   const enemyControls = document.getElementById('setup-enemy')!;
-  const routeEditor = document.getElementById('route-editor')!;
   const routeControls = document.getElementById('route-controls')!;
   const hint = document.getElementById('hint')!;
   const planItems = document.getElementById('march-plan-items')!;
@@ -560,19 +559,8 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
     draw();
   };
 
-  function closeRouteEditor(): void {
-    if (mode.kind !== 'draw' || drag) return;
-    exitRouteEditor();
-    renderRouteControls();
-    draw();
-  }
-
-  routeEditor.addEventListener('pointerleave', (ev) => {
-    if (ev.pointerType !== 'touch' && !pickingArrival) closeRouteEditor();
-  });
   document.addEventListener('pointerdown', (ev) => {
     if (ev.target !== canvas) lastVertexTap = undefined;
-    if (ev.target instanceof Node && !routeEditor.contains(ev.target)) closeRouteEditor();
   }, { signal: setupListeners.signal });
   window.addEventListener('resize', draw, { signal: setupListeners.signal });
 
@@ -1024,10 +1012,6 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
         }
       }
     }
-    const bounds = routeEditor.getBoundingClientRect();
-    if (ev.clientX < bounds.left || ev.clientX > bounds.right || ev.clientY < bounds.top || ev.clientY > bounds.bottom) {
-      exitRouteEditor();
-    }
     drag = null;
     commit();
   });
@@ -1102,10 +1086,8 @@ function showSetup(replay?: ReturnType<typeof createReplay>): void {
 
   function switchTab(tab: SetupTab): void {
     activeTab = tab;
-    if (tab !== 'orders') {
-      drag = null;
-      exitRouteEditor();
-    }
+    if (tab !== 'orders') drag = null;
+    if (tab === 'enemy') exitRouteEditor();
     renderPanel();
     draw();
     panel.querySelector<HTMLButtonElement>(`#tab-${tab}`)?.focus({ preventScroll: true });
